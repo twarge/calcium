@@ -70,24 +70,22 @@ private struct ReferenceCommand: View {
     }
     #else
     var body: some View {
-        // `newDocument` does not exist on iOS. iPadOS 18's menu bar gets the
+        // `newDocument` does not exist on iOS. The iPadOS menu bar gets the
         // system's own new-document affordance instead, seeded from a
         // temporary copy of the bundled reference — which also proposes its
         // filename, so the document arrives as "Calcium Reference".
-        if #available(iOS 18.0, visionOS 2.0, *) {
-            NewDocumentButton("Calcium Reference", contentType: .calciumDocument) {
-                guard
-                    let bundled = Bundle.main.url(
-                        forResource: "reference", withExtension: "calcium")
-                else { return nil }
-                let directory = FileManager.default.temporaryDirectory
-                    .appendingPathComponent("reference-\(UUID().uuidString)", isDirectory: true)
-                try FileManager.default.createDirectory(
-                    at: directory, withIntermediateDirectories: true)
-                let url = directory.appendingPathComponent("Calcium Reference.calcium")
-                try FileManager.default.copyItem(at: bundled, to: url)
-                return url
-            }
+        NewDocumentButton("Calcium Reference", contentType: .calciumDocument) {
+            guard
+                let bundled = Bundle.main.url(
+                    forResource: "reference", withExtension: "calcium")
+            else { return nil }
+            let directory = FileManager.default.temporaryDirectory
+                .appendingPathComponent("reference-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(
+                at: directory, withIntermediateDirectories: true)
+            let url = directory.appendingPathComponent("Calcium Reference.calcium")
+            try FileManager.default.copyItem(at: bundled, to: url)
+            return url
         }
     }
     #endif
@@ -168,8 +166,10 @@ struct CalciumApp: App {
     }
 
     var body: some Scene {
-        DocumentGroup(newDocument: CalciumDocument()) { file in
-            ContentView(text: file.$document.text, fileURL: file.fileURL)
+        DocumentGroup { document in
+            ContentView(document: document)
+        } makeDocument: { configuration, _ in
+            CalciumDocument(configuration: configuration)
         }
         .defaultSize(width: 450, height: 760)
         .commands {

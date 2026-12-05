@@ -13,6 +13,10 @@ import UIKit
 struct EditorViewIOS: UIViewRepresentable {
     @Binding var text: String
     var fileURL: URL?
+    /// The document's undo manager, from the environment. Not the one the
+    /// text view undoes with — UIKit gives a text view its own — but the one
+    /// the system watches to learn the document has changes to save.
+    var documentUndoManager: UndoManager?
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -51,21 +55,21 @@ struct EditorViewIOS: UIViewRepresentable {
         textView.delegate = context.coordinator
         textView.text = text
         context.coordinator.fileURL = fileURL
+        context.coordinator.documentUndoManager = documentUndoManager
         context.coordinator.restoreViewState(in: textView)
         // The view fills the window and insets itself under the keyboard —
         // UIKit's own mechanism, instead of SwiftUI resizing the frame,
         // which left the editor short of the window on iPadOS after the
         // keyboard dismissed. The keyboard frame arrives in screen
         // coordinates on the main thread; the box re-enters the actor.
-        let box = MainActorWeak(textView)
         NotificationCenter.default.addObserver(
             forName: UIResponder.keyboardWillChangeFrameNotification,
             object: nil, queue: .main
-        ) { note in
+        ) { [weak textView] note in
             let end = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey]
                 as? NSValue)?.cgRectValue
             MainActor.assumeIsolated {
-                guard let textView = box.value, let end,
+                guard let textView, let end,
                       textView.window != nil else { return }
                 let keyboard = textView.convert(end, from: nil)
                 let overlap = max(0, textView.bounds.maxY - keyboard.minY)
@@ -82,6 +86,7 @@ struct EditorViewIOS: UIViewRepresentable {
 
     func updateUIView(_ textView: UITextView, context: Context) {
         context.coordinator.fileURL = fileURL
+        context.coordinator.documentUndoManager = documentUndoManager
         guard textView.text != text else { return }
         textView.text = text
         let coordinator = context.coordinator
@@ -107,6 +112,23 @@ struct EditorViewIOS: UIViewRepresentable {
 
         init(_ parent: EditorViewIOS) {
             self.parent = parent
+        }
+
+        // MARK: Unsaved changes
+
+        var documentUndoManager: UndoManager?
+
+        /// Tells the system the author changed the document, so it gets
+        /// saved. Writing the new text into the document object does not do
+        /// that by itself; an edit registered with the document's undo
+        /// manager does. The text view keeps undoing through its own manager
+        /// — the one the Undo gestures and menu reach — so what is registered
+        /// here only carries the news and undoes nothing. Answers spliced in
+        /// after an evaluation are not the author's edits and do not count.
+        private func noteEdit(in textView: UITextView) {
+            guard let documentUndoManager, documentUndoManager !== textView.undoManager
+            else { return }
+            documentUndoManager.registerUndo(withTarget: self) { _ in }
         }
 
         // MARK: View state (shared mechanism with the Mac: an xattr)
@@ -234,6 +256,7 @@ struct EditorViewIOS: UIViewRepresentable {
 
         func textViewDidChange(_ textView: UITextView) {
             guard !isSplicing else { return }
+            noteEdit(in: textView)
             scheduled?.cancel()
             // Answers land on the keystroke itself, with the same three
             // fallbacks to the pause as the Mac: marked text, an undo or
@@ -286,6 +309,7 @@ struct EditorViewIOS: UIViewRepresentable {
                 // Return on an empty item ends the list: the marker goes,
                 // the newline does not.
                 textView.textStorage.replaceCharacters(in: markerRange, with: "")
+                noteEdit(in: textView)
                 textView.selectedRange = NSRange(location: markerRange.location, length: 0)
                 refreshAnswers(in: textView)
                 return false
@@ -706,6 +730,7 @@ struct EditorViewIOS: UIViewRepresentable {
             in textView: UITextView, thenSelect selection: NSRange
         ) {
             textView.textStorage.replaceCharacters(in: range, with: replacement)
+            noteEdit(in: textView)
             textView.selectedRange = selection
             refreshAnswers(in: textView)
         }
@@ -846,6 +871,7 @@ struct EditorViewIOS: UIViewRepresentable {
             if endsWithNewline { replacement.append("\n") }
             guard replacement != block else { return }
             textView.textStorage.replaceCharacters(in: span, with: replacement)
+            noteEdit(in: textView)
             if selectBlock {
                 let kept = (replacement as NSString).length - (endsWithNewline ? 1 : 0)
                 textView.selectedRange = NSRange(location: span.location, length: max(0, kept))
@@ -1091,11 +1117,9 @@ struct EditorViewIOS: UIViewRepresentable {
         /// relays them out.
         func observePlotReflow(of textView: UITextView) {
             guard plotBoundsObservation == nil else { return }
-            let view = MainActorWeak(textView)
-            let this = MainActorWeak(self)
-            plotBoundsObservation = textView.observe(\.bounds) { _, _ in
+            plotBoundsObservation = textView.observe(\.bounds) { [weak self] textView, _ in
                 MainActor.assumeIsolated {
-                    guard let textView = view.value, let coordinator = this.value,
+                    guard let coordinator = self,
                           !coordinator.plotsByLine.isEmpty,
                           textView.bounds.width != coordinator.plotLayoutWidth
                     else { return }
@@ -1103,12 +1127,9 @@ struct EditorViewIOS: UIViewRepresentable {
                     // The container finishes re-wrapping on its own
                     // schedule; one more pass after this turn seats the
                     // charts against the settled geometry.
-                    DispatchQueue.main.async {
-                        MainActor.assumeIsolated {
-                            guard let textView = view.value, let coordinator = this.value
-                            else { return }
-                            coordinator.layoutPlots(in: textView)
-                        }
+                    DispatchQueue.main.async { [weak coordinator, weak textView] in
+                        guard let coordinator, let textView else { return }
+                        coordinator.layoutPlots(in: textView)
                     }
                 }
             }

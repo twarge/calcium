@@ -155,13 +155,6 @@ struct EditorView: NSViewRepresentable {
         private var isSplicing = false
         /// The pending recompute, cancelled and rescheduled on every keystroke.
         private var scheduled: Task<Void, Never>?
-        /// The text view's own undo stack.
-        ///
-        /// Without this it shares the window's, which under `DocumentGroup` is
-        /// also where SwiftUI records every write to the document binding — and
-        /// this editor writes to that binding on every keystroke. The two
-        /// interleave and Cmd-Z ends up doing nothing at all.
-        private let undoManager = UndoManager()
         /// Resolves `#?` requests against the on-device model.
         private let autocomplete = Autocomplete()
 
@@ -253,11 +246,10 @@ struct EditorView: NSViewRepresentable {
             guard chromeObservation == nil, let window = scrollView.window else { return }
             // KVO hands a @Sendable closure; layout KVO fires on the main
             // thread, re-entered explicitly.
-            let box = MainActorWeak(scrollView)
             chromeObservation = window.observe(\.contentLayoutRect, options: [.initial]) {
-                window, _ in
+                [weak scrollView] window, _ in
                 MainActor.assumeIsolated {
-                    guard let scrollView = box.value,
+                    guard let scrollView,
                           let contentView = window.contentView else { return }
                     let measured = contentView.frame.height - window.contentLayoutRect.height
                     let current = scrollView.contentInsets.top
@@ -383,7 +375,7 @@ struct EditorView: NSViewRepresentable {
         /// ⌘+ / ⌘− / ⌘0, through the same path as the pinch. Installed as a
         /// local monitor because the coordinator is not in the responder
         /// chain, and a text-view subclass would cost the system factory.
-        nonisolated(unsafe) private var keyMonitor: Any?
+        private var keyMonitor: Any?
 
         /// Re-styles when Preferences change, so an open document follows the
         /// font-size slider live.
@@ -418,10 +410,11 @@ struct EditorView: NSViewRepresentable {
             }
         }
 
-        deinit {
-            // The coordinator deallocates on the main thread with its view.
+        // Isolated, so the monitor is read and removed on the main actor
+        // wherever the last reference happens to be dropped.
+        isolated deinit {
             if let keyMonitor {
-                MainActor.assumeIsolated { NSEvent.removeMonitor(keyMonitor) }
+                NSEvent.removeMonitor(keyMonitor)
             }
         }
 
@@ -439,7 +432,12 @@ struct EditorView: NSViewRepresentable {
 
         // MARK: Editing
 
-        func undoManager(for view: NSTextView) -> UndoManager? { undoManager }
+        // Undo is the document's: with no manager of its own, the text view
+        // records its edits with the window's, which is the document's. That
+        // is what marks the document edited when the author types and clean
+        // again when they undo back to the last save. Nothing else writes to
+        // that manager — the document is a plain observable object now, and
+        // setting its text registers nothing.
 
         /// What one keystroke may cost before answers stop being computed
         /// inline: half a 60 Hz frame, leaving the other half for the text
@@ -458,7 +456,8 @@ struct EditorView: NSViewRepresentable {
             // undo or redo replay (a splice would shift the ranges the undo
             // stack recorded), and a document that last measured too slow to
             // evaluate between keystrokes.
-            let undoBusy = undoManager.isUndoing || undoManager.isRedoing
+            let undo = textView.undoManager
+            let undoBusy = (undo?.isUndoing ?? false) || (undo?.isRedoing ?? false)
             if !undoBusy, !textView.hasMarkedText(), evalCost < Self.inlineBudget {
                 refreshAnswers(in: textView)
                 // `#?` queries still wait for the typing to stop: each reply
@@ -983,7 +982,7 @@ struct EditorView: NSViewRepresentable {
                     at: recognizer.location(in: textView), in: textView)
                 else { return }
                 scrubbing = (hit.range, hit.value, hit.decimals, 0)
-                undoManager.beginUndoGrouping()
+                textView.undoManager?.beginUndoGrouping()
             case .changed:
                 guard var scrub = scrubbing else { return }
                 let steps = Int(recognizer.translation(in: textView).x / 6)
@@ -1000,7 +999,7 @@ struct EditorView: NSViewRepresentable {
                 scrubbing = scrub
             default:
                 if scrubbing != nil {
-                    undoManager.endUndoGrouping()
+                    textView.undoManager?.endUndoGrouping()
                     scrubbing = nil
                 }
             }
@@ -1143,7 +1142,8 @@ struct EditorView: NSViewRepresentable {
                 // the undo stack — and, just as importantly, must not shift the
                 // ranges of edits already recorded there. Undo has to step over
                 // the user's own typing and nothing else.
-                undoManager.disableUndoRegistration()
+                let undo = textView.undoManager
+                undo?.disableUndoRegistration()
                 storage.beginEditing()
                 for edit in edits.sorted(by: { $0.range.location > $1.range.location }) {
                     storage.replaceCharacters(in: edit.range, with: edit.replacement)
@@ -1159,7 +1159,7 @@ struct EditorView: NSViewRepresentable {
                 // notification is not mistaken for the user's own edit.
                 textView.didChangeText()
 
-                undoManager.enableUndoRegistration()
+                undo?.enableUndoRegistration()
                 isSplicing = false
             }
 
@@ -1345,13 +1345,9 @@ struct EditorView: NSViewRepresentable {
             // The container finishes re-wrapping on its own schedule; one
             // more pass after this turn seats the charts against the
             // settled geometry.
-            let view = MainActorWeak(textView)
-            let this = MainActorWeak(self)
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated {
-                    guard let textView = view.value, let coordinator = this.value else { return }
-                    coordinator.layoutPlots(in: textView)
-                }
+            DispatchQueue.main.async { [weak self, weak textView] in
+                guard let self, let textView else { return }
+                self.layoutPlots(in: textView)
             }
         }
 
@@ -1361,11 +1357,9 @@ struct EditorView: NSViewRepresentable {
         /// window resize; the same KVO shape as the chrome inset above.
         func observePlotReflow(of textView: NSTextView) {
             guard plotFrameObservation == nil else { return }
-            let view = MainActorWeak(textView)
-            let this = MainActorWeak(self)
-            plotFrameObservation = textView.observe(\.frame) { _, _ in
+            plotFrameObservation = textView.observe(\.frame) { [weak self] textView, _ in
                 MainActor.assumeIsolated {
-                    guard let textView = view.value, let coordinator = this.value else { return }
+                    guard let coordinator = self else { return }
                     coordinator.textViewFrameChanged(textView)
                 }
             }

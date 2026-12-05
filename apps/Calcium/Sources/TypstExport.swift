@@ -65,11 +65,11 @@ enum TypstExport {
             task.standardError = logHandle
             task.execute(withArguments: ["compile", input.path, output.path]) { error in
                 // The task calls back on its own queue; the alerts and
-                // NSWorkspace belong to the main actor.
-                DispatchQueue.main.async {
-                    MainActor.assumeIsolated {
-                        finished(error: error, output: output, log: log)
-                    }
+                // NSWorkspace belong to the main actor. Only the message
+                // crosses: an `Error` is not Sendable.
+                let failure = error?.localizedDescription
+                Task { @MainActor in
+                    finished(failure: failure, output: output, log: log)
                 }
             }
         } catch {
@@ -78,8 +78,9 @@ enum TypstExport {
         }
     }
 
-    private static func finished(error: Error?, output: URL, log: URL) {
-        if error == nil, FileManager.default.fileExists(atPath: output.path) {
+    /// `failure` is the task's own error, if it reported one.
+    private static func finished(failure: String?, output: URL, log: URL) {
+        if failure == nil, FileManager.default.fileExists(atPath: output.path) {
             NSWorkspace.shared.open(output)
             return
         }
@@ -88,7 +89,7 @@ enum TypstExport {
         presentError(
             "Typst could not typeset the document.",
             detail: report.isEmpty
-                ? (error?.localizedDescription ?? "No output was produced.")
+                ? (failure ?? "No output was produced.")
                 : report)
     }
 

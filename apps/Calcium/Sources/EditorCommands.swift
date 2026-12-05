@@ -53,11 +53,3 @@ final class CommandBus {
         }
     }
 }
-
-/// A weak reference allowed across @Sendable boundaries — KVO handlers and
-/// system callbacks documented to run on the main thread — where the callee
-/// re-enters the actor explicitly with `MainActor.assumeIsolated`.
-struct MainActorWeak<T: AnyObject>: @unchecked Sendable {
-    weak var value: T?
-    init(_ value: T?) { self.value = value }
-}

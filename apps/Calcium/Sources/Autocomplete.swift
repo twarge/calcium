@@ -23,8 +23,7 @@ final class Autocomplete {
     /// True when the OS offers the model at all: Apple Intelligence enabled,
     /// hardware capable. Checked per call — the user can switch it on midway.
     static var isAvailable: Bool {
-        guard #available(macOS 26.0, *) else { return false }
-        return SystemLanguageModel.default.isAvailable
+        SystemLanguageModel.default.isAvailable
     }
 
     /// Kicks off a request for the first unanswered `#?` in the document.
@@ -33,7 +32,7 @@ final class Autocomplete {
     /// offsets, and the next refresh finds the next query anyway.
     @MainActor
     func resolveFirstQuery(in textView: NSTextView, lines: [LineInfo]) {
-        guard #available(macOS 26.0, *), Autocomplete.isAvailable else { return }
+        guard Autocomplete.isAvailable else { return }
         guard let index = lines.firstIndex(where: { $0.query != nil }) else { return }
 
         let text = textView.string as NSString
@@ -93,7 +92,6 @@ final class Autocomplete {
         """
     }
 
-    @available(macOS 26.0, *)
     private static func ask(_ prompt: String) async -> String? {
         do {
             let session = LanguageModelSession()

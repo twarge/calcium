@@ -3,8 +3,15 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct ContentView: View {
-    @Binding var text: String
-    var fileURL: URL?
+    @Bindable var document: CalciumDocument
+    /// The window's own record of where its document lives. The document
+    /// knows its URL when the system made it for a file; one the app built
+    /// itself (Help > Calcium Reference) learns it only here, once saved.
+    @Environment(\.documentConfiguration) private var documentConfiguration
+
+    private var fileURL: URL? {
+        document.fileURL ?? documentConfiguration?.fileURL
+    }
 
     #if os(macOS)
     @AppStorage("hideTitleBar") private var hideTitleBar = true
@@ -12,7 +19,7 @@ struct ContentView: View {
     @State private var chromeHidden = false
 
     var body: some View {
-        EditorView(text: $text, fileURL: fileURL)
+        editor
             // The editor's surface reaches the top of the window; the scroll
             // view pins its own top content inset to the chrome height. With
             // both in place the toolbar overlays the text, so hiding it in
@@ -30,23 +37,47 @@ struct ContentView: View {
                 for: .windowToolbar)
             .toolbar {
                 ToolbarItem {
-                    OutlineMenu(text: text)
+                    OutlineMenu(text: document.text)
                 }
             }
     }
+
+    /// The editor, once there is text to edit: a document opened from a file
+    /// exists a moment before its contents do.
+    @ViewBuilder private var editor: some View {
+        if document.isLoaded {
+            EditorView(text: $document.text, fileURL: fileURL)
+        } else {
+            Color(nsColor: .textBackgroundColor)
+        }
+    }
     #else
     @State private var showingPreferences = false
+    /// The document's undo manager. Registering an edit with it is what
+    /// tells the system the document has changes to save.
+    @Environment(\.undoManager) private var undoManager
+
+    /// The editor, once there is text to edit: a document opened from a file
+    /// exists a moment before its contents do.
+    @ViewBuilder private var editor: some View {
+        if document.isLoaded {
+            EditorViewIOS(
+                text: $document.text, fileURL: fileURL, documentUndoManager: undoManager)
+        } else {
+            Color(uiColor: .systemBackground)
+        }
+    }
 
     var body: some View {
         // The text view manages its own keyboard insets — see the keyboard
         // observer in EditorViewIOS. SwiftUI's own avoidance resized the
         // representable instead and, on iPadOS, left it short of the window
         // after the keyboard dismissed.
-        EditorViewIOS(text: $text, fileURL: fileURL)
+        editor
             .ignoresSafeArea(.keyboard, edges: .bottom)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    let export = DocumentExport(text: text, fileURL: fileURL)
+                    let export = DocumentExport(text: document.text, fileURL: fileURL)
                     ShareLink(
                         item: export,
                         preview: SharePreview(
