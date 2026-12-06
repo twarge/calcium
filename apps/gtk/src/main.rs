@@ -54,7 +54,7 @@ fn build_window(app: &gtk::Application) {
     // header bar gets real traffic lights (GTK 4.18+). Set by name so the
     // binding needs no 4.18 feature gate; absent property, nothing happens.
     if let Some(settings) = gtk::Settings::default() {
-        if settings.has_property("gtk-use-native-controls", None) {
+        if settings.has_property("gtk-use-native-controls") {
             settings.set_property("gtk-use-native-controls", true);
         }
     }

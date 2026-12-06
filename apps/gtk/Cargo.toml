@@ -10,7 +10,7 @@ license = "Apache-2.0"
 
 [dependencies]
 calcium-core = { path = "../../crates/calcium-core" }
-gtk4 = { version = "0.9", features = ["v4_10"] }
+gtk4 = { version = "0.11", features = ["v4_10"] }
 regex = "1"
 
 [profile.release]
