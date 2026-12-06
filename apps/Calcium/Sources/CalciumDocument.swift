@@ -180,6 +180,14 @@ final class CalciumDocument: Document {
         // for a file that does not exist yet, saved once, then opened from
         // where the file ended up. This is the save that fills it.
         if !isLoaded {
+            // A file that is already there and has not been read yet is an
+            // existing document still opening, not a new one. Refusing here
+            // keeps a save from writing the starter text over it.
+            if let fileURL, FileManager.default.fileExists(atPath: fileURL.path) {
+                throw CocoaError(.fileWriteUnknown, userInfo: [
+                    NSLocalizedFailureReasonErrorKey: "The document has not finished opening.",
+                ])
+            }
             text = Self.defaultText
             isLoaded = true
         }
