@@ -452,7 +452,7 @@ impl<'a> Lexer<'a> {
 
     fn lex_punct(&mut self) -> Tok {
         let c = self.bump().unwrap();
-        let tok = match c {
+        match c {
             '+' => {
                 if self.peek() == Some('=') {
                     self.bump();
@@ -559,12 +559,11 @@ impl<'a> Lexer<'a> {
                     }
                     Tok::DotDot
                 } else {
-                    return Tok::Invalid("unexpected '.'".to_string());
+                    Tok::Invalid("unexpected '.'".to_string())
                 }
             }
-            other => return Tok::Invalid(format!("unexpected character '{other}'")),
-        };
-        tok
+            other => Tok::Invalid(format!("unexpected character '{other}'")),
+        }
     }
 }
 

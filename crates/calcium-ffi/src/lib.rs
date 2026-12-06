@@ -20,7 +20,8 @@ unsafe fn borrow(source: *const c_char) -> Option<&'static str> {
     if source.is_null() {
         return None;
     }
-    CStr::from_ptr(source).to_str().ok()
+    // SAFETY: non-null, and the caller promises a NUL-terminated string.
+    unsafe { CStr::from_ptr(source) }.to_str().ok()
 }
 
 /// Hands a `String` to the caller as an owned C string.
@@ -74,9 +75,9 @@ fn answers_json(document: &doc::Document) -> String {
 /// # Safety
 /// `source` must be null or a valid, NUL-terminated UTF-8 C string. The result
 /// must be freed with [`calcium_string_free`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn calcium_evaluate(source: *const c_char) -> *mut c_char {
-    let Some(source) = borrow(source) else {
+    let Some(source) = (unsafe { borrow(source) }) else {
         return std::ptr::null_mut();
     };
     guarded(move || answers_json(&doc::evaluate(source)))
@@ -89,9 +90,9 @@ pub unsafe extern "C" fn calcium_evaluate(source: *const c_char) -> *mut c_char 
 ///
 /// # Safety
 /// As [`calcium_evaluate`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn calcium_document(source: *const c_char) -> *mut c_char {
-    let Some(source) = borrow(source) else {
+    let Some(source) = (unsafe { borrow(source) }) else {
         return std::ptr::null_mut();
     };
     guarded(move || {
@@ -113,9 +114,9 @@ pub unsafe extern "C" fn calcium_document(source: *const c_char) -> *mut c_char 
 ///
 /// # Safety
 /// As [`calcium_evaluate`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn calcium_answer_slots(source: *const c_char) -> *mut c_char {
-    let Some(source) = borrow(source) else {
+    let Some(source) = (unsafe { borrow(source) }) else {
         return std::ptr::null_mut();
     };
     guarded(move || {
@@ -145,9 +146,9 @@ pub unsafe extern "C" fn calcium_answer_slots(source: *const c_char) -> *mut c_c
 ///
 /// # Safety
 /// As [`calcium_evaluate`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn calcium_rewrite(source: *const c_char) -> *mut c_char {
-    let Some(source) = borrow(source) else {
+    let Some(source) = (unsafe { borrow(source) }) else {
         return std::ptr::null_mut();
     };
     guarded(move || doc::rewrite(source))
@@ -158,9 +159,9 @@ pub unsafe extern "C" fn calcium_rewrite(source: *const c_char) -> *mut c_char {
 ///
 /// # Safety
 /// As [`calcium_evaluate`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn calcium_strip_answers(source: *const c_char) -> *mut c_char {
-    let Some(source) = borrow(source) else {
+    let Some(source) = (unsafe { borrow(source) }) else {
         return std::ptr::null_mut();
     };
     guarded(move || doc::strip_answers(source))
@@ -172,9 +173,9 @@ pub unsafe extern "C" fn calcium_strip_answers(source: *const c_char) -> *mut c_
 ///
 /// # Safety
 /// As [`calcium_evaluate`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn calcium_typst(source: *const c_char) -> *mut c_char {
-    let Some(source) = borrow(source) else {
+    let Some(source) = (unsafe { borrow(source) }) else {
         return std::ptr::null_mut();
     };
     guarded(move || calcium_core::typst::to_typst(source))
@@ -189,9 +190,9 @@ pub unsafe extern "C" fn calcium_typst(source: *const c_char) -> *mut c_char {
 ///
 /// # Safety
 /// As [`calcium_evaluate`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn calcium_plots(source: *const c_char) -> *mut c_char {
-    let Some(source) = borrow(source) else {
+    let Some(source) = (unsafe { borrow(source) }) else {
         return std::ptr::null_mut();
     };
     guarded(move || plots_json(&doc::evaluate(source)))
@@ -255,9 +256,9 @@ fn plots_json(document: &doc::Document) -> String {
 ///
 /// # Safety
 /// As [`calcium_evaluate`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn calcium_line_kinds(source: *const c_char) -> *mut c_char {
-    let Some(source) = borrow(source) else {
+    let Some(source) = (unsafe { borrow(source) }) else {
         return std::ptr::null_mut();
     };
     guarded(move || {
@@ -305,9 +306,9 @@ pub unsafe extern "C" fn calcium_line_kinds(source: *const c_char) -> *mut c_cha
 ///
 /// # Safety
 /// As [`calcium_evaluate`].
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn calcium_tokens(source: *const c_char) -> *mut c_char {
-    let Some(source) = borrow(source) else {
+    let Some(source) = (unsafe { borrow(source) }) else {
         return std::ptr::null_mut();
     };
     guarded(move || {
@@ -351,16 +352,16 @@ pub unsafe extern "C" fn calcium_tokens(source: *const c_char) -> *mut c_char {
 ///
 /// # Safety
 /// As [`calcium_evaluate`], for both string arguments.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn calcium_completions(
     source: *const c_char,
     line: u32,
     prefix: *const c_char,
 ) -> *mut c_char {
-    let Some(source) = borrow(source) else {
+    let Some(source) = (unsafe { borrow(source) }) else {
         return std::ptr::null_mut();
     };
-    let Some(prefix) = borrow(prefix) else {
+    let Some(prefix) = (unsafe { borrow(prefix) }) else {
         return std::ptr::null_mut();
     };
     guarded(move || {
@@ -390,7 +391,7 @@ pub unsafe extern "C" fn calcium_completions(
 /// embedding: JavaScript cannot call `malloc`, so the module exports its own
 /// way in. Pair with [`calcium_dealloc`]. The native apps never need this —
 /// `withCString` hands memory across directly.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn calcium_alloc(len: usize) -> *mut u8 {
     let mut buffer = Vec::with_capacity(len.max(1));
     let ptr = buffer.as_mut_ptr();
@@ -403,9 +404,10 @@ pub extern "C" fn calcium_alloc(len: usize) -> *mut u8 {
 /// # Safety
 /// `ptr` must come from `calcium_alloc(len)` with the same `len`, not yet
 /// freed.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn calcium_dealloc(ptr: *mut u8, len: usize) {
-    drop(Vec::from_raw_parts(ptr, 0, len.max(1)));
+    // SAFETY: the caller promises `ptr` is a live `calcium_alloc(len)` buffer.
+    drop(unsafe { Vec::from_raw_parts(ptr, 0, len.max(1)) });
 }
 
 /// Frees a string returned by this library. Ignores null.
@@ -413,10 +415,11 @@ pub unsafe extern "C" fn calcium_dealloc(ptr: *mut u8, len: usize) {
 /// # Safety
 /// `text` must be null, or a pointer previously returned by one of the
 /// functions above and not yet freed.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn calcium_string_free(text: *mut c_char) {
     if !text.is_null() {
-        drop(CString::from_raw(text));
+        // SAFETY: non-null, and the caller promises it came from `release`.
+        drop(unsafe { CString::from_raw(text) });
     }
 }
 
