@@ -17,4 +17,4 @@ name = "calcium"
 path = "src/main.rs"
 
 [dependencies]
-calcium-core = { path = "../calcium-core", version = "0.1.0" }
+calcium-core = { path = "../calcium-core", version = "0.3.0" }

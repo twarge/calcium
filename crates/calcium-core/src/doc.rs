@@ -980,7 +980,7 @@ pub fn completions(source: &str, line: usize, prefix: &str) -> Vec<Completion> {
     out
 }
 
-fn completion_match(name: &str, prefix: &str) -> bool {
+pub(crate) fn completion_match(name: &str, prefix: &str) -> bool {
     if prefix.is_empty() {
         return true;
     }

@@ -12,6 +12,7 @@ pub mod check;
 pub mod doc;
 pub mod eval;
 pub mod format;
+pub mod host;
 pub mod lexer;
 pub mod num;
 pub mod parser;

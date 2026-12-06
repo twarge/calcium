@@ -16,6 +16,12 @@ answer follows.
   with current values, all reported by the same lexer and evaluator that
   compute the answers — an editor built on them cannot drift from the
   engine.
+- **Calcium inside another application** (`host`): documents read inside
+  one another, names the application supplies (what a model measures of
+  itself), calculations it keeps in its own fields worked out in a
+  document's scope, the unknown and circular names a symbolic calculator
+  lets pass caught, answers and completions as a scope has them, and a
+  name renamed across every document and every field that uses it.
 
 ```rust
 use calcium_core::doc;
@@ -28,8 +34,30 @@ assert_eq!(answers[0].text, "141.6223 km/hour");
 let on_disk = doc::rewrite(source);
 ```
 
+An application with documents of its own reads them into a workspace:
+
+```rust
+use calcium_core::host::{self, Supplied, Workspace};
+
+let measured = [Supplied { names: vec!["volume of Peg".into()], value: Ok("1963.5 mm^3".into()) }];
+let mut workspace = Workspace::new(&measured);
+let document = workspace.read("    peg diameter = 5 mm\n    clearance = 0.1 mm\n", None).unwrap();
+let part = workspace.read("    peg diameter = 8 mm\n    peg diameter + 2 clearance =>\n", Some(document)).unwrap();
+assert_eq!(workspace.report(part).unwrap().answers[0].text, "8.2 mm");
+
+// A field's calculation, as a number of millimetres in the part:
+let fields = workspace.calculations(part, &[("peg diameter / 2", "mm")]);
+assert_eq!(fields[0].value, Ok(4.0));
+
+// Renamed in the documents and in the fields alike:
+let renamed = host::rename("peg diameter", "pin size",
+    &["    peg diameter = 5 mm\n".into()], &["peg diameter / 2".into()]).unwrap();
+assert_eq!(renamed.expressions[0], "pin size / 2");
+```
+
 The interface is strings in, structures out; there is no state to hold
-between calls. The macOS/iOS apps consume it over a C ABI, the web demo
+between calls, except a `host::Workspace` of documents read inside one
+another. The macOS/iOS apps consume it over a C ABI, the web demo
 over WebAssembly, and the GTK app links this crate directly.
 
 Licensed Apache-2.0.

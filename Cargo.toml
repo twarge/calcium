@@ -21,7 +21,7 @@ path = "src/lib.rs"
 calcium-core = { path = "crates/calcium-core" }
 
 [workspace.package]
-version = "0.1.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.85"
 license = "Apache-2.0"
