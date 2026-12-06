@@ -50,15 +50,6 @@ struct Editor {
 }
 
 fn build_window(app: &gtk::Application) {
-    // Native window controls where the platform has them — on macOS the
-    // header bar gets real traffic lights (GTK 4.18+). Set by name so the
-    // binding needs no 4.18 feature gate; absent property, nothing happens.
-    if let Some(settings) = gtk::Settings::default() {
-        if settings.has_property("gtk-use-native-controls") {
-            settings.set_property("gtk-use-native-controls", true);
-        }
-    }
-
     let buffer = gtk::TextBuffer::new(None);
     buffer.set_enable_undo(true);
     make_tags(&buffer);
@@ -87,6 +78,12 @@ fn build_window(app: &gtk::Application) {
     let save_button = gtk::Button::from_icon_name("document-save-symbolic");
     save_button.set_tooltip_text(Some("Save (Ctrl+S)"));
     let header = gtk::HeaderBar::new();
+    // Native window controls where the platform has them — on macOS the
+    // header bar gets real traffic lights (GTK 4.18+). Set by name so the
+    // binding needs no 4.18 feature gate; absent property, nothing happens.
+    if header.has_property("use-native-controls") {
+        header.set_property("use-native-controls", true);
+    }
     header.pack_start(&open_button);
     header.pack_start(&save_button);
 
