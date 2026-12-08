@@ -8,9 +8,11 @@
 #   make web        wasm engine into web/
 #   make gtk        the GTK editor (needs gtk4; see apps/gtk/README.md)
 #   make run-gtk    build and launch it
+#   make screenshots  every screenshot, light and dark, into docs/screenshots
+#                   (Scripts/screenshots.sh; the Mac shots take the screen)
 #   make clean
 
-.PHONY: all engine test mac mac-release ios web gtk run-gtk clean
+.PHONY: all engine test mac mac-release ios web gtk run-gtk screenshots clean
 
 all: test mac ios web gtk
 
@@ -66,6 +68,11 @@ endif
 
 run-gtk: gtk
 	./apps/gtk/target/release/calcium-gtk
+
+# Builds the app for the simulators and the Mac, captures every shot the
+# README shows, and converts the changed ones to AVIF in docs/screenshots.
+screenshots:
+	Scripts/screenshots.sh --install
 
 clean:
 	cargo clean

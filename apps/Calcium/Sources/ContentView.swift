@@ -40,6 +40,7 @@ struct ContentView: View {
                     OutlineMenu(text: document.text)
                 }
             }
+            .screenshotWindow()
     }
 
     /// The editor, once there is text to edit: a document opened from a file
@@ -47,12 +48,13 @@ struct ContentView: View {
     @ViewBuilder private var editor: some View {
         if document.isLoaded {
             EditorView(text: $document.text, fileURL: fileURL)
+                .onAppear { ScreenshotMode.markReady() }
         } else {
             Color(nsColor: .textBackgroundColor)
         }
     }
     #else
-    @State private var showingPreferences = false
+    @State private var showingPreferences = ScreenshotMode.showsPreferences
     /// The document's undo manager. Registering an edit with it is what
     /// tells the system the document has changes to save.
     @Environment(\.undoManager) private var undoManager
@@ -63,6 +65,7 @@ struct ContentView: View {
         if document.isLoaded {
             EditorViewIOS(
                 text: $document.text, fileURL: fileURL, documentUndoManager: undoManager)
+                .onAppear { ScreenshotMode.markReady() }
         } else {
             Color(uiColor: .systemBackground)
         }

@@ -61,6 +61,7 @@
             { "path": "KeypadAccessory.swift", "target-membership": [ "Calcium/compile-sources" ] },
             { "path": "PlotView.swift", "target-membership": [ "Calcium/compile-sources" ] },
             { "path": "PreferencesView.swift", "target-membership": [ "Calcium/compile-sources" ] },
+            { "path": "ScreenshotMode.swift", "target-membership": [ "Calcium/compile-sources" ] },
             { "path": "SettingsSync.swift", "target-membership": [ "Calcium/compile-sources" ] },
             {
               "path": "Style.swift",

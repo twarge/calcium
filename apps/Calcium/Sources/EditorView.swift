@@ -181,7 +181,9 @@ struct EditorView: NSViewRepresentable {
         private var checkableTextLength = 0
 
         func applyProofing(to textView: NSTextView) {
-            let spelling = UserDefaults.standard.object(forKey: "proseSpelling") as? Bool ?? true
+            // Never in a screenshot, which would show its red underlines.
+            let spelling = !ScreenshotMode.isOn
+                && UserDefaults.standard.object(forKey: "proseSpelling") as? Bool ?? true
             let correct = UserDefaults.standard.object(forKey: "proseAutocorrect") as? Bool ?? true
             textView.isContinuousSpellCheckingEnabled = spelling
             textView.isAutomaticSpellingCorrectionEnabled = spelling && correct

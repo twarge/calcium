@@ -94,6 +94,10 @@ private struct ReferenceCommand: View {
 #if os(macOS)
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        ScreenshotMode.applyAppearance()
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         // The Services menu: select Calcium text in any app, Compute
         // Calcium, and the selection comes back with its answers written
@@ -162,7 +166,12 @@ struct CalciumApp: App {
             UserDefaults.standard.set(false, forKey: key)
         }
         // After the writes above, so they are not what starts the mirror.
-        SettingsSync.shared.start()
+        // Not for a screenshot, which must not take the user's preferences
+        // from iCloud or give it the screenshot's.
+        if !ScreenshotMode.isOn {
+            SettingsSync.shared.start()
+        }
+        ScreenshotMode.start()
     }
 
     var body: some Scene {
