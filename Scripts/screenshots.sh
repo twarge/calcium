@@ -31,10 +31,6 @@ IPAD="iPad Pro 13-inch (M5)"              # 2064x2752, the App Store's 13-inch s
 DEMO_SOURCE=examples/showcase.calcium
 DEMO="Calcium Demo.calcium"
 MAC_WINDOW=640x800
-# The day an iPad's status bar shows beside 9:41. simctl takes only this
-# spelling: fractional seconds, and the zone with a colon.
-STATUS_DATE=$(date -j -f %Y-%m-%dT%H:%M:%S 2026-01-13T09:41:00 +%Y-%m-%dT%H:%M:%S.000%z \
-    | sed -E 's/([0-9]{2})$/:\1/')
 
 # shot name : whether the preferences are open. An empty name is the main
 # shot. The names are the ones README.md shows.
@@ -78,7 +74,6 @@ sim_shots() {
     local type=$1 platform=$2 udid data ready look entry name prefs out attempt waited
     kit_step "Preparing $APP Screenshots ($type)"
     udid=$(kit_sim "$type")
-    xcrun simctl status_bar $udid override --time "$STATUS_DATE"
     kit_sim_install $udid $DERIVED/Build/Products/Debug-iphonesimulator/Calcium.app
     data=$(kit_sim_data $udid $BUNDLE_ID)
     ready=$data/tmp/ScreenshotReady
