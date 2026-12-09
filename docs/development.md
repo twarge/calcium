@@ -186,21 +186,21 @@ autocorrect, when enabled, check prose and comments and never calculations.
 ./apps/build-web.sh     # builds the wasm engine into web/
 ```
 
-`web/` is a static page — the same engine compiled to WebAssembly (~360 KB,
-~130 KB gzipped), speaking the same C-string ABI over linear memory, with no
+`web/` is a static page — the same engine compiled to WebAssembly (~430 KB,
+~170 KB gzipped), speaking the same C-string ABI over linear memory, with no
 wasm-bindgen and no build tooling beyond cargo. The editor is a `<textarea>`
 over a colour-rendered backdrop, running a JavaScript port of the Swift
 coordinator's splice: answers written in after `=>` when typing pauses, caret
 adjusted across every edit. Serve the directory from any static host and it
 embeds in a page as an iframe or a div.
 
-`./apps/deploy-web.sh` installs the demo into the twargeweb site: the wasm and
-script into `source/calcium/`, Fira Code as woff2 (converted from the bundled
-TTFs) into `source/fonts/firacode/` with its licence. The page itself —
-`source/calcium/index.md`, the demo in a drawn Mac window — belongs to the site
-repo; the script never overwrites it. That page's text now lives here as
-[README.md](../README.md), and the demo window as
-[docs/site/demo.html](site/demo.html), for twargeweb to harvest into the page.
+The twarge.com page takes the demo from here: twargeweb's
+`scripts/harvest-readmes.py` builds the wasm at the ref in its
+`source/_data/readmes.yml` and copies `calcium_ffi.wasm`, `calcium.js`,
+`engine.js` and `worker.js` into `source/calcium/`. It finds them by name, so
+keep the `calcium-wasm` package, the `wasm-release` profile and the three
+scripts in `web/`. The page's text is [README.md](../README.md), and its demo
+window is [docs/site/demo.html](site/demo.html).
 
 ## Screenshots
 
