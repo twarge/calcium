@@ -14,7 +14,8 @@
 //!   and never defined by them — what a model measures of itself, `volume of
 //!   Peg`. One the application cannot give yet is known, with why.
 //! * **Calculations the application keeps** outside any document — the text of
-//!   a number field — worked out in a scope as a number of a unit
+//!   a number field — worked out in a scope as a number of a unit, with how
+//!   far over and under it may be where its values say what they may be
 //!   ([`Workspace::calculations`]), or written out as an answer would be
 //!   ([`Workspace::written_out`]).
 //! * **The mistakes a symbolic calculator lets pass** and an application
@@ -120,6 +121,11 @@ pub struct ScopeReport {
 pub struct Calculation {
     /// The number it comes to in the unit asked for, or why it comes to none.
     pub value: Result<f64, String>,
+    /// How far over and under that it may be, in the same unit, when it
+    /// comes to a measured value: `(0.1, 0.1)` for `5 ± 0.1`, `(0.1, 0)`
+    /// for `5 ±[+0.1, -0]`, as carried through from whatever it was worked
+    /// out from. None for a number that is exact.
+    pub uncertainty: Option<(f64, f64)>,
     /// The values it mentions that the scope knows.
     pub uses: Vec<String>,
     /// The first supplied name it reaches, itself or through the values it
@@ -343,7 +349,12 @@ impl Workspace {
         let Some(scope) = self.scopes.get(scope) else {
             return asks
                 .iter()
-                .map(|_| Calculation { value: Err("It is in no scope.".into()), uses: Vec::new(), supplied: None })
+                .map(|_| Calculation {
+                    value: Err("It is in no scope.".into()),
+                    uncertainty: None,
+                    uses: Vec::new(),
+                    supplied: None,
+                })
                 .collect();
         };
         let mut out = Vec::with_capacity(asks.len());
@@ -351,24 +362,27 @@ impl Workspace {
         let mut places = Vec::new();
         for (place, (text, unit)) in asks.iter().enumerate() {
             match expression(text) {
-                Err(why) => out.push(Calculation { value: Err(why), uses: Vec::new(), supplied: None }),
+                Err(why) => out.push(Calculation { value: Err(why), uncertainty: None, uses: Vec::new(), supplied: None }),
                 Ok((line, expr)) => {
                     let uses = expr.free_vars().into_iter().filter(|used| scope.known.contains(used)).collect();
                     let supplied = scope.reaches(&expr, |name| scope.supplied.contains(name));
                     let value = match scope.leftover(&scope.env.eval(&expr), &self.prelude) {
                         Some(why) => Err(why),
                         None => {
-                            numbered.push((line, unit.to_string()));
+                            numbered.push((line, expr, unit.to_string()));
                             places.push(place);
                             Err(String::new())
                         }
                     };
-                    out.push(Calculation { value, uses, supplied });
+                    out.push(Calculation { value, uncertainty: None, uses, supplied });
                 }
             }
         }
-        for (place, value) in places.into_iter().zip(numbers(&scope.env, &numbered)) {
-            out[place].value = value;
+        for (place, number) in places.into_iter().zip(numbers(&scope.env, &numbered)) {
+            match number {
+                Ok((value, uncertainty)) => (out[place].value, out[place].uncertainty) = (Ok(value), uncertainty),
+                Err(why) => out[place].value = Err(why),
+            }
         }
         out
     }
@@ -593,10 +607,19 @@ fn shown(answer: &Expr, env: &Env) -> String {
     if !text.is_empty() && env.is_unit_name(&text) { format!("1 {text}") } else { text }
 }
 
-/// Whether a definition's body is a number, alone or of a unit.
+/// Whether a definition's body is a number, alone or of a unit; or such a
+/// number with what it may be out by written after it, `5 ± 0.1 mm`.
 fn is_plain(body: &Expr, prelude: &Env) -> bool {
     match body {
         Expr::Num(..) => true,
+        Expr::PlusMinus(value, sigma) => {
+            let number = |side: &Expr| matches!(side, Expr::Num(..));
+            number(value)
+                && match &**sigma {
+                    Expr::Matrix(rows) => rows.iter().flatten().all(number),
+                    one => number(one),
+                }
+        }
         Expr::Var(name) => prelude.is_unit_name(name),
         Expr::Mul(items) => items.iter().all(|item| is_plain(item, prelude)),
         Expr::Pow(base, power) => is_plain(base, prelude) && matches!(**power, Expr::Num(..)),
@@ -604,9 +627,10 @@ fn is_plain(body: &Expr, prelude: &Env) -> bool {
     }
 }
 
-/// The numbers `asks` — each an expression and the unit it is wanted in —
-/// come to in `env`, worked out together.
-fn numbers(env: &Env, asks: &[(String, String)]) -> Vec<Result<f64, String>> {
+/// The numbers `asks` — each a calculation, as written and as read, and the
+/// unit it is wanted in — come to in `env`, worked out together; and how far
+/// over and under each may be, where it comes to a measured value.
+fn numbers(env: &Env, asks: &[(String, Expr, String)]) -> Vec<Result<(f64, Option<(f64, f64)>), String>> {
     let mut env = env.clone();
     // Whatever the text asked of its own answers, these are read back as
     // numbers: every place, no grouping, a point for the decimal.
@@ -614,8 +638,29 @@ fn numbers(env: &Env, asks: &[(String, String)]) -> Vec<Result<f64, String>> {
     env.fmt.grouping = false;
     env.fmt.decimal_sep = '.';
     env.sigfigs = false;
+    // A measured value is asked for a part at a time — its centre, and how
+    // far it is out each way — since each is a number and the whole is not.
+    let mut lines: Vec<(String, &str)> = Vec::new();
+    let mut firsts = Vec::with_capacity(asks.len());
+    for (formula, expr, unit) in asks {
+        firsts.push((lines.len(), false));
+        if let Some(Expr::PlusMinus(centre, sigma)) = env.eval_uncertain(expr) {
+            let sides = match crate::simplify::uncertainty_sides(&sigma) {
+                Some(sides) => sides.ok(),
+                None => Some((*sigma.clone(), *sigma)),
+            };
+            if let Some((over, under)) = sides {
+                firsts.last_mut().expect("just pushed").1 = true;
+                for part in [&*centre, &over, &under] {
+                    lines.push((crate::format::render_with(part, &env.fmt), unit));
+                }
+                continue;
+            }
+        }
+        lines.push((formula.clone(), unit));
+    }
     let mut source = String::new();
-    for (formula, unit) in asks {
+    for (formula, unit) in &lines {
         source.push_str(&format!("    {formula} =>\n"));
         if unit.is_empty() {
             source.push('\n');
@@ -630,32 +675,41 @@ fn numbers(env: &Env, asks: &[(String, String)]) -> Vec<Result<f64, String>> {
     }
     let finite =
         |value: f64, shown: &str| if value.is_finite() { Ok(value) } else { Err(format!("{shown} is not a number")) };
-    asks.iter()
-        .enumerate()
-        .map(|(index, (_, unit))| {
-            let (plain, failed) =
-                by_line.get(&(2 * index)).cloned().ok_or_else(|| "that is not something to work out".to_string())?;
-            if failed {
-                return Err(plain);
+    let number = |index: usize| -> Result<f64, String> {
+        let unit = lines[index].1;
+        let (plain, failed) =
+            by_line.get(&(2 * index)).cloned().ok_or_else(|| "that is not something to work out".to_string())?;
+        if failed {
+            return Err(plain);
+        }
+        if let Ok(value) = plain.parse::<f64>() {
+            return finite(value, &plain);
+        }
+        if unit.is_empty() {
+            return Err(format!("{plain} is not a number"));
+        }
+        let (converted, failed) =
+            by_line.get(&(2 * index + 1)).cloned().ok_or_else(|| format!("{plain} is not a number of {unit}"))?;
+        if failed {
+            return Err(converted);
+        }
+        let number = converted.strip_suffix(unit).map(str::trim).unwrap_or("");
+        match number.parse::<f64>() {
+            Ok(value) => finite(value, &plain),
+            // Exactly one of the unit is written as the unit alone.
+            Err(_) if converted == unit => Ok(1.0),
+            Err(_) => Err(format!("{plain} is not a number of {unit}")),
+        }
+    };
+    firsts
+        .into_iter()
+        .map(|(first, measured)| {
+            let value = number(first)?;
+            if !measured {
+                return Ok((value, None));
             }
-            if let Ok(value) = plain.parse::<f64>() {
-                return finite(value, &plain);
-            }
-            if unit.is_empty() {
-                return Err(format!("{plain} is not a number"));
-            }
-            let (converted, failed) =
-                by_line.get(&(2 * index + 1)).cloned().ok_or_else(|| format!("{plain} is not a number of {unit}"))?;
-            if failed {
-                return Err(converted);
-            }
-            let number = converted.strip_suffix(unit.as_str()).map(str::trim).unwrap_or("");
-            match number.parse::<f64>() {
-                Ok(value) => finite(value, &plain),
-                // Exactly one of the unit is written as the unit alone.
-                Err(_) if converted == *unit => Ok(1.0),
-                Err(_) => Err(format!("{plain} is not a number of {unit}")),
-            }
+            let (over, under) = (number(first + 1)?.abs(), number(first + 2)?.abs());
+            Ok((value, (over > 0.0 || under > 0.0).then_some((over, under))))
         })
         .collect()
 }
@@ -887,7 +941,9 @@ fn written_number(value: f64) -> String {
 /// the unit of whatever the number came from — so `peg diameter = 5 mm` set
 /// to 7.5 of `mm` is `peg diameter = 7.5 mm`, and `thick = 0.2 in` set to
 /// 7.62 of `mm` is `thick = 0.3 in`. Refused unless the definition is a
-/// plain number, alone or of a unit.
+/// plain number, alone or of a unit. What a number may be out by, written
+/// after it, stays as it is: `wall = 5 ± 0.1 mm` set to 6 is `wall = 6 ±
+/// 0.1 mm`.
 pub fn set_number(text: &str, line: usize, value: f64, unit: &str) -> Result<String, String> {
     let mut lines: Vec<String> = text.split('\n').map(str::to_string).collect();
     let source = lines.get(line).cloned().ok_or("The value's line is not in the text.")?;
@@ -906,13 +962,24 @@ pub fn set_number(text: &str, line: usize, value: f64, unit: &str) -> Result<Str
     let number =
         tokens.get(at).filter(|t| matches!(t.tok, Tok::Num(..))).ok_or("The value is not a plain number.")?;
     let rest = tokens.last().map_or(number.end, |t| t.end);
-    let written_unit = source[number.end..rest].trim();
+    // Past what it may be out by, `± 0.1` or `±[+0.1, -0.05]`, to its unit.
+    let mut unit_from = number.end;
+    if tokens.get(at + 1).is_some_and(|t| t.tok == Tok::PlusMinus) {
+        let after = match tokens.get(at + 2).map(|t| &t.tok) {
+            Some(Tok::Num(..)) => Some(at + 2),
+            Some(Tok::LBracket) => (at + 3..tokens.len()).find(|&i| tokens[i].tok == Tok::RBracket),
+            _ => None,
+        };
+        unit_from = tokens[after.ok_or("The value is not a plain number.")?].end;
+    }
+    let written_unit = source[unit_from..rest].trim();
     let value = if written_unit.is_empty() {
         value
     } else {
         // How much of `unit` one of the definition's is: asked that way
         // round because `in`, after a number, is the inch.
-        let one = numbers(&Env::with_prelude(), &[(format!("(1 {written_unit})"), unit.to_string())]).remove(0)?;
+        let (one, read) = expression(&format!("(1 {written_unit})"))?;
+        let (one, _) = numbers(&Env::with_prelude(), &[(one, read, unit.to_string())]).remove(0)?;
         if one == 0.0 || !one.is_finite() {
             return Err(format!("{written_unit} is not a unit to write {unit} in."));
         }
@@ -956,6 +1023,41 @@ mod tests {
             .collect();
         assert_eq!(numbers, vec![Ok(5.2), Ok(8.2)]);
         assert_eq!(workspace.read("x = 1", Some(7)).unwrap_err(), "A scope's parent comes before it.");
+    }
+
+    #[test]
+    fn a_calculation_carries_what_its_values_may_be_out_by() {
+        let mut workspace = Workspace::new(&[]);
+        workspace.read("wall = 5 ± 0.1 mm\nbore = 0.25 ±[+0.001, -0.0] in\ngap = 2 mm\n", None).unwrap();
+        let asks = [
+            ("wall", "mm"),
+            ("2 wall + gap", "mm"),
+            ("bore", "mm"),
+            ("20 mm - bore", "mm"),
+            ("gap", "mm"),
+            ("wall - wall", "mm"),
+            ("3 ±[+0.5, -0.25]", ""),
+            ("3 ±[+0.5, +0.25]", ""),
+        ];
+        let said = workspace.calculations(0, &asks);
+        let near = |place: usize, value: f64, uncertainty: Option<(f64, f64)>| {
+            let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+            assert!(close(*said[place].value.as_ref().unwrap(), value), "{}: {:?}", asks[place].0, said[place].value);
+            match (said[place].uncertainty, uncertainty) {
+                (Some(is), Some(wanted)) => assert!(close(is.0, wanted.0) && close(is.1, wanted.1), "{}: {is:?}", asks[place].0),
+                (is, wanted) => assert_eq!(is, wanted, "{}", asks[place].0),
+            }
+        };
+        near(0, 5.0, Some((0.1, 0.1)));
+        near(1, 12.0, Some((0.2, 0.2)));
+        // In the unit asked for, each side its own; and the centre is the
+        // number, not the answer rounded to what it may be out by.
+        near(2, 6.35, Some((0.0254, 0.0)));
+        near(3, 13.65, Some((0.0, 0.0254)));
+        near(4, 2.0, None);
+        near(5, 0.0, None);
+        near(6, 3.0, Some((0.5, 0.25)));
+        assert!(said[7].value.as_ref().unwrap_err().starts_with("an uncertainty is one size"));
     }
 
     #[test]
@@ -1082,6 +1184,10 @@ mod tests {
         assert_eq!(line(set_number(text, 1, 7.62, "mm"), 1), "thick = 0.3 in");
         assert_eq!(line(set_number(text, 2, -15.0, "deg"), 2), "turn = -15 deg");
         assert_eq!(line(set_number(text, 3, 6.0, ""), 3), "count = 6");
+        // What it may be out by stays, and its unit is still the unit.
+        let measured = "wall = 5 ± 0.1 mm\nbore = 0.25 ±[+0.001, -0.0] in  # reamed\n";
+        assert_eq!(line(set_number(measured, 0, 6.0, "mm"), 0), "wall = 6 ± 0.1 mm");
+        assert_eq!(line(set_number(measured, 1, 12.7, "mm"), 1), "bore = 0.5 ±[+0.001, -0.0] in  # reamed");
         assert_eq!(set_number(text, 4, 6.0, "mm").unwrap_err(), "The value is not a plain number.");
     }
 }

@@ -666,6 +666,13 @@ impl Parser {
                             Box::new(Expr::Num(sigma, sigma_radix)),
                         );
                     }
+                    // `number ±[+over, -under]` fuses the same way: out by
+                    // more one way than the other, and still one quantity.
+                    if self.peek_at(1) == &Tok::LBracket {
+                        self.bump();
+                        let sides = self.matrix();
+                        return Expr::PlusMinus(Box::new(Expr::Num(value, radix)), Box::new(sides));
+                    }
                 }
                 Expr::Num(value, radix)
             }

@@ -218,6 +218,20 @@ fn write_bare(out: &mut String, expr: &Expr, fmt: &NumFormat) {
             write_expr(out, hi, Prec::Add, fmt);
         }
         Expr::PlusMinus(value, sigma) => {
+            if let Some(Ok((over, under))) = crate::simplify::uncertainty_sides(sigma) {
+                if let Some(text) = rounded_sides(value, &over, &under, fmt) {
+                    out.push_str(&text);
+                    return;
+                }
+                // Anything stranger than numbers of one unit, plainly.
+                write_expr(out, value, Prec::Mul, fmt);
+                out.push_str(" ±[+");
+                write_expr(out, &over, Prec::Lowest, fmt);
+                out.push_str(", -");
+                write_expr(out, &under, Prec::Mul, fmt);
+                out.push(']');
+                return;
+            }
             if let Some(text) = rounded_uncertain(value, sigma, fmt) {
                 out.push_str(&text);
                 return;
@@ -319,27 +333,58 @@ fn write_bare(out: &mut String, expr: &Expr, fmt: &NumFormat) {
 /// sides are quantities of the same thing — same units, same symbols — so
 /// the rounding is honest; anything stranger prints plainly.
 fn rounded_uncertain(value: &Expr, sigma: &Expr, fmt: &NumFormat) -> Option<String> {
-    let (v, v_rest) = crate::simplify::split_coefficient(value);
-    let (s, s_rest) = crate::simplify::split_coefficient(sigma);
-    if render(&v_rest) != render(&s_rest) {
+    rounded_sides(value, sigma, sigma, fmt)
+}
+
+/// `centre ±[+over, -under]`, for one out by more one way than the other:
+/// the same convention, with both sides cut at the second significant
+/// figure of the smaller, so that neither is rounded away — `1 ±[+0.1,
+/// -0.05]`, `(50 ±[+1, -0]) mA`. Nothing — a side, or a centre of zero —
+/// has no unit to differ by.
+fn rounded_sides(value: &Expr, over: &Expr, under: &Expr, fmt: &NumFormat) -> Option<String> {
+    let mut numbers = [0.0; 3];
+    let mut unit: Option<Expr> = None;
+    for (number, part) in numbers.iter_mut().zip([value, over, under]) {
+        let (n, rest) = crate::simplify::split_coefficient(part);
+        *number = n.to_f64();
+        if !number.is_finite() {
+            return None;
+        }
+        if *number == 0.0 {
+            continue;
+        }
+        match &unit {
+            Some(unit) if render(unit) != render(&rest) => return None,
+            Some(_) => {}
+            None => unit = Some(rest),
+        }
+    }
+    let [centre, over, under] = numbers;
+    if over < 0.0 || under < 0.0 {
         return None;
     }
-    let width = s.to_f64();
-    if !width.is_finite() || width <= 0.0 {
+    let least = [over, under].into_iter().filter(|width| *width > 0.0).fold(f64::INFINITY, f64::min);
+    if !least.is_finite() {
         return None;
     }
     // The decimal place of the uncertainty's second significant digit.
-    let place = width.abs().log10().floor() as i32 - 1;
+    let place = least.log10().floor() as i32 - 1;
     let quantum = 10f64.powi(place);
-    let round_to = |x: f64| (x / quantum).round() * quantum;
-    let sigma_text = format_number(&Num::from_f64(round_to(width)), Radix::Dec, fmt);
-    let value_text = format_number(&Num::from_f64(round_to(v.to_f64())), Radix::Dec, fmt);
-    if v_rest.is_one() {
-        return Some(format!("{value_text} ± {sigma_text}"));
+    let shown = |x: f64| format_number(&Num::from_f64((x / quantum).round() * quantum), Radix::Dec, fmt);
+    // Sides that read the same once rounded are one size.
+    let (up, down) = (shown(over), shown(under));
+    let text = if up == down {
+        format!("{} ± {up}", shown(centre))
+    } else {
+        format!("{} ±[+{up}, -{down}]", shown(centre))
+    };
+    let unit = unit.unwrap_or_else(|| Expr::num(1));
+    if unit.is_one() {
+        return Some(text);
     }
     let mut rest = String::new();
-    write_expr(&mut rest, &v_rest, Prec::Mul, fmt);
-    Some(format!("({value_text} ± {sigma_text}) {rest}"))
+    write_expr(&mut rest, &unit, Prec::Mul, fmt);
+    Some(format!("({text}) {rest}"))
 }
 
 fn format_number(value: &Num, radix: Radix, fmt: &NumFormat) -> String {

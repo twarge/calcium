@@ -31,7 +31,10 @@ pub enum Expr {
     /// `lo..hi`, inclusive. Doubles as an interval for interval arithmetic.
     Range(Box<Expr>, Box<Expr>),
     /// `value ± sigma` — a measured value with a one-sigma uncertainty,
-    /// propagated through calculations by first-order error analysis.
+    /// propagated through calculations by first-order error analysis. One
+    /// out by more one way than the other is `value ±[+over, -under]`: the
+    /// sigma is then a row of two, the side over first and the side under
+    /// second, with its sign (see `simplify::uncertainty_sides`).
     PlusMinus(Box<Expr>, Box<Expr>),
     Dict(Vec<(String, Expr)>),
 

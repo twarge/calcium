@@ -10,7 +10,7 @@
 
 - **Answers live in the text.** End a line with `=>` and the answer is written in after it as you type, and saved with the file. A document is plain Markdown, readable anywhere; Calcium opens Calca's `.calca` files too.
 - **Units are arithmetic.** Convert with `in` (`100 ft in m`), define your own (`Helen = 1000 ships`), and let unknown ones cancel.
-- **Exact numbers and algebra.** Rationals rather than floating point, symbolic simplification, complex numbers, equations solved for an unknown, and `±` uncertainty carried through.
+- **Exact numbers and algebra.** Rationals rather than floating point, symbolic simplification, complex numbers, equations solved for an unknown, and `±` uncertainty carried through, the same both ways or `±[+0.1, -0.05]`.
 - **Plots** draw under their own line: `plot(sin(t), 0..2pi)`.
 - **Prose is Markdown,** with headings, emphasis and links. Completions show each name's current value, and on iPhone, calculator keys sit above the keyboard.
 - **On the Mac:** export to Typst, or typeset a PDF with [Typeset](https://twarge.com/typeset/); Compute Calcium in any app's Services menu; Quick Look previews; option-drag a number to scrub it.

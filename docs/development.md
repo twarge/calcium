@@ -34,14 +34,14 @@ tests/golden.rs         runs the corpus as a regression test
 
 ## Status
 
-224 unit tests, plus 366 end-to-end expectations in `corpus/`, all passing.
+238 unit tests, plus 379 end-to-end expectations in `corpus/`, all passing.
 
 | Document | Expectations |
 |---|---|
 | `corpus/tour.calcium` | 74 — a readable introduction to the language |
 | `corpus/reference.calcium` | 219 — systematic, one section per feature |
 | `corpus/worked.calcium` | 33 — realistic documents end to end |
-| `corpus/uncertainty.calcium` | 40 — intervals, `±` error propagation, `@sigfigs` |
+| `corpus/uncertainty.calcium` | 53 — intervals, `±` error propagation, one-sided and two-sided, `@sigfigs` |
 
 ```bash
 cargo install calcium-cli                             # the `calcium` binary

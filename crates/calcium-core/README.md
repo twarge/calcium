@@ -19,7 +19,7 @@ answer follows.
 - **Calcium inside another application** (`host`): documents read inside
   one another, names the application supplies (what a model measures of
   itself), calculations it keeps in its own fields worked out in a
-  document's scope, the unknown and circular names a symbolic calculator
+  document's scope with how far out each may be, the unknown and circular names a symbolic calculator
   lets pass caught, answers and completions as a scope has them, and a
   name renamed across every document and every field that uses it.
 

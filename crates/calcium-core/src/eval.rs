@@ -20,7 +20,7 @@ use crate::format::render;
 use crate::lexer::Radix;
 use crate::num::{Num, NumFormat};
 use crate::parser::parse_line;
-use crate::simplify::simplify;
+use crate::simplify::{simplify, split_coefficient, uncertainty_of, uncertainty_sides};
 use std::collections::HashMap;
 
 const PRELUDE: &str = include_str!("prelude.calcium");
@@ -205,6 +205,8 @@ pub struct PmState {
 #[derive(Clone, Debug)]
 pub struct PmSource {
     pub centre: Expr,
+    /// How far out it may be: one size, or the row of two that
+    /// `±[+over, -under]` is.
     pub sigma: Expr,
     /// Implied by a literal's significant figures rather than written `±`.
     /// A result whose uncertainty is entirely implied displays as a plain
@@ -755,6 +757,11 @@ impl Env {
     /// survive, so `m - m` is exactly 0 — and the result is
     /// centre ± sqrt(sum of (∂f/∂xᵢ · σᵢ)²), the partials taken
     /// symbolically and evaluated at the centres.
+    ///
+    /// A source out by more one way than the other, `±[+over, -under]`,
+    /// gives each side of the result its own sum: what a source is over by
+    /// goes to the side the result moves to when the source rises — over
+    /// where the partial is positive, under where it is negative.
     pub fn eval_uncertain(&self, expr: &Expr) -> Option<Expr> {
         if !self.reaches_pm(expr) {
             return None;
@@ -783,6 +790,44 @@ impl Env {
             simplify(&self.eval_in(e, &mut ctx))
         };
         let centre = at_centres(&symbolic);
+
+        if table.iter().any(|source| uncertainty_sides(&source.sigma).is_some()) {
+            // Each side summed apart.
+            let mut over = Vec::new();
+            let mut under = Vec::new();
+            for (index, source) in table.iter().enumerate() {
+                let slope = at_centres(&builtins::differentiate(&symbolic, &marker_name(index)));
+                let (up, down) = match uncertainty_sides(&source.sigma) {
+                    Some(Ok(sides)) => sides,
+                    Some(Err(why)) => return Some(Expr::Error(why.to_string())),
+                    None => (source.sigma.clone(), source.sigma.clone()),
+                };
+                let falls = split_coefficient(&slope).0.is_negative();
+                let (rise, fall) = if falls { (down, up) } else { (up, down) };
+                for (side, squares) in [(rise, &mut over), (fall, &mut under)] {
+                    let contribution = simplify(&Expr::mul(vec![slope.clone(), side]));
+                    if !contribution.is_zero() {
+                        squares.push(Expr::Pow(Box::new(contribution), Box::new(Expr::num(2))));
+                    }
+                }
+            }
+            if over.is_empty() && under.is_empty() {
+                return Some(centre);
+            }
+            let root = |squares: Vec<Expr>| {
+                if squares.is_empty() {
+                    return Expr::num(0);
+                }
+                self.eval(&Expr::Pow(
+                    Box::new(Expr::add(squares)),
+                    Box::new(Expr::Num(Num::ratio(1, 2), Radix::Dec)),
+                ))
+            };
+            return Some(Expr::PlusMinus(
+                Box::new(centre),
+                Box::new(uncertainty_of(root(over), root(under))),
+            ));
+        }
 
         let mut squares = Vec::new();
         let mut explicit = false;
@@ -899,6 +944,40 @@ impl Env {
         result
     }
 
+    /// A `±` as it stands: its own function, so that what it needs is not
+    /// on the stack of every step of a deep evaluation.
+    #[inline(never)]
+    fn eval_plus_minus(&self, expr: &Expr, value: &Expr, sigma: &Expr, ctx: &mut Ctx) -> Expr {
+        // The parts of a `±` are exact by declaration: `2.0 ± 0.5`
+        // has a sigma of exactly 0.5, and the written uncertainty
+        // supersedes any the literals would imply. Collection stops
+        // at this node's boundary and resumes after.
+        let collecting = ctx.pm.take();
+        let value = self.eval_in(value, ctx);
+        let sigma = self.eval_in(sigma, ctx);
+        ctx.pm = collecting;
+        // `±[+over, -under]`: the side over first, and one size
+        // where the two come to the same.
+        let sigma = match uncertainty_sides(&sigma) {
+            Some(Ok((over, under))) => uncertainty_of(over, under),
+            Some(Err(why)) => return Expr::Error(why.to_string()),
+            None => sigma,
+        };
+        if let Some(pm) = ctx.pm.clone() {
+            // Collecting: this occurrence becomes a marker symbol.
+            // The key ties repeated expansions of one definition to
+            // one random variable.
+            let owner = ctx.active.last().cloned().unwrap_or_default();
+            let key = (owner, crate::format::render(expr));
+            let index = pm.borrow_mut().intern(
+                key,
+                PmSource { centre: value, sigma, implied: false },
+            );
+            return Expr::var(marker_name(index));
+        }
+        Expr::PlusMinus(Box::new(value), Box::new(sigma))
+    }
+
     fn eval_inner(&self, expr: &Expr, ctx: &mut Ctx) -> Expr {
         match expr {
             // Under `@sigfigs`, a decimal-pointed literal met while
@@ -966,29 +1045,7 @@ impl Env {
                 Box::new(self.eval_in(lo, ctx)),
                 Box::new(self.eval_in(hi, ctx)),
             ),
-            Expr::PlusMinus(value, sigma) => {
-                // The parts of a `±` are exact by declaration: `2.0 ± 0.5`
-                // has a sigma of exactly 0.5, and the written uncertainty
-                // supersedes any the literals would imply. Collection stops
-                // at this node's boundary and resumes after.
-                let collecting = ctx.pm.take();
-                let value = self.eval_in(value, ctx);
-                let sigma = self.eval_in(sigma, ctx);
-                ctx.pm = collecting;
-                if let Some(pm) = ctx.pm.clone() {
-                    // Collecting: this occurrence becomes a marker symbol.
-                    // The key ties repeated expansions of one definition to
-                    // one random variable.
-                    let owner = ctx.active.last().cloned().unwrap_or_default();
-                    let key = (owner, crate::format::render(expr));
-                    let index = pm.borrow_mut().intern(
-                        key,
-                        PmSource { centre: value, sigma, implied: false },
-                    );
-                    return Expr::var(marker_name(index));
-                }
-                Expr::PlusMinus(Box::new(value), Box::new(sigma))
-            }
+            Expr::PlusMinus(value, sigma) => self.eval_plus_minus(expr, value, sigma, ctx),
             Expr::Dict(entries) => Expr::Dict(
                 entries
                     .iter()
@@ -1689,6 +1746,34 @@ mod tests {
         assert_eq!(u("4 * 2 ± 0.1"), "8 ± 0.4");
         assert_eq!(u("2 ± 0.1 mm"), "(2 ± 0.1) mm");
         assert_eq!(u("2 ± 0.1 ^ 2"), "4 ± 0.4");
+    }
+
+    #[test]
+    fn an_uncertainty_may_be_more_one_way_than_the_other() {
+        let (env, _) = run(&["w = 5 ±[+0.1, -0.0] mm", "g = 3 ± 0.2 mm", "x = 12"]);
+        let u = |src: &str| render(&env.eval_uncertain(&parse_expr(src)).unwrap());
+        assert_eq!(u("1 ±[+0.1, -0.0]"), "1 ±[+0.1, -0]");
+        // The signs say which side is which, and the same both ways is
+        // the one size.
+        assert_eq!(u("1 ±[-0.05, +0.1] mm"), "(1 ±[+0.1, -0.05]) mm");
+        assert_eq!(u("1 ±[+0.1, -0.1]"), "1 ± 0.1");
+        // Fused with its number like the one size, and unfused after a name.
+        assert_eq!(u("4 * 2 ±[+0.1, -0.2]"), "8 ±[+0.4, -0.8]");
+        assert_eq!(u("x ±[+0.1, -0.2]"), "12 ±[+0.1, -0.2]");
+        // Each side goes where the result goes: over stays over through a
+        // rising function and turns under through a falling one.
+        assert_eq!(u("2 w"), "(10 ±[+0.2, -0]) mm");
+        assert_eq!(u("10 mm - w"), "(5 ±[+0, -0.1]) mm");
+        assert_eq!(u("w in inch"), "(0.1969 ±[+0.0039, -0]) inch");
+        // The sides are summed apart, each in quadrature.
+        assert_eq!(u("w + g"), "(8 ±[+0.22, -0.2]) mm");
+        // Correlations survive as they do for the one size.
+        assert_eq!(u("w - w"), "0");
+        // Neither two sides over nor anything but two is an uncertainty.
+        for wrong in ["1 ±[+0.1, +0.2]", "1 ±[0.1]", "1 ±[1, 2; 3, 4]"] {
+            let said = render(&env.eval(&parse_expr(wrong)));
+            assert!(said.contains("an uncertainty is one size"), "{wrong}: {said}");
+        }
     }
 
     #[test]

@@ -2,8 +2,9 @@
 
 Measured values carry their errors through calculations three ways: a range
 is a worst-case interval, `±` is a one-sigma uncertainty propagated by
-first-order error analysis, and under `@sigfigs` a decimal point marks how
-much of a literal is real. Every expectation below was derived by hand.
+first-order error analysis — the same both ways, or more one way than the
+other — and under `@sigfigs` a decimal point marks how much of a literal is
+real. Every expectation below was derived by hand.
 
 
 ## Intervals
@@ -101,6 +102,52 @@ Uncertainties ride along with units, through arithmetic and conversions.
 
 The displayed uncertainty is cut to two significant figures and the centre
 is rounded to match, which is why `70 ± 4.5177` above reads `70 ± 4.5`.
+
+
+## More one way than the other
+
+A value that may be out by more one way than the other says each side in
+brackets, the side over with its `+` and the side under with its `-`. A
+side may be nothing: a bore reamed to size is never under.
+
+    bore = 6 ±[+0.012, -0.0] mm
+
+    bore => (6 ±[+0.012, -0]) mm
+    1 ±[+0.1, -0.05] => 1 ±[+0.1, -0.05]
+
+The signs say which side is which, so the order is free; and the same both
+ways is the one size.
+
+    1 ±[-0.05, +0.1] => 1 ±[+0.1, -0.05]
+    1 ±[+0.1, -0.1]  => 1 ± 0.1
+
+Each side follows the result. What a value is over by stays over through
+anything that rises with it, and turns under through anything that falls.
+
+    2*bore        => (12 ±[+0.024, -0]) mm
+    bore^2        => (36 ±[+0.14, -0]) mm^2
+    bore in um    => (6,000 ±[+12, -0]) um
+    10 mm - bore  => (4 ±[+0, -0.012]) mm
+
+It fuses with its number as the one size does, and reads like `+` and `-`
+after anything else.
+
+    4 * 2 ±[+0.1, -0.2] => 8 ±[+0.4, -0.8]
+    x ±[+0.5, -0.25]    => 12 ±[+0.5, -0.25]
+
+With other errors each side is summed apart, in quadrature: over is
+sqrt(0.012^2 + 0.02^2), under is the pin's 0.02 alone.
+
+    pin = 5 ± 0.02 mm
+
+    bore + pin => (11 ±[+0.023, -0.02]) mm
+    bore - bore => 0
+
+A fit is the hole less the shaft, so the shaft's sides change places.
+
+    shaft = 6 ±[+0.0, -0.008] mm
+
+    bore - shaft => (0 ±[+0.014, -0]) mm
 
 
 ## Significant figures

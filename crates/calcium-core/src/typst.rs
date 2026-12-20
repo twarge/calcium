@@ -832,6 +832,21 @@ impl Renderer {
                 self.expr(lo, Prec::Add),
                 self.expr(hi, Prec::Add)
             ),
+            // Out by more one way than the other: the two sides set one
+            // above the other after the value.
+            Expr::PlusMinus(value, sigma)
+                if matches!(crate::simplify::uncertainty_sides(sigma), Some(Ok(_))) =>
+            {
+                let Some(Ok((over, under))) = crate::simplify::uncertainty_sides(sigma) else {
+                    unreachable!("just matched");
+                };
+                format!(
+                    "{}^(+{})_(-{})",
+                    self.expr(value, Prec::Atom),
+                    self.expr(&over, Prec::Add),
+                    self.expr(&under, Prec::Add)
+                )
+            }
             Expr::PlusMinus(value, sigma) => format!(
                 "{} plus.minus {}",
                 self.expr(value, Prec::Add),
@@ -1305,6 +1320,12 @@ mod tests {
     fn uncertainties_typeset_with_the_plus_minus_symbol() {
         let out = to_typst("    q = 2 ± 1\n    q + 3 => 5 ± 1\n");
         assert!(out.contains("q + 3 &= 5 plus.minus 1"), "got:\n{out}");
+    }
+
+    #[test]
+    fn two_sided_uncertainties_typeset_one_side_above_the_other() {
+        let out = to_typst("    q = 2 ±[+1, -0.5]\n    q + 3 => 5 ±[+1, -0.5]\n");
+        assert!(out.contains("q + 3 &= 5^(+1)_(-0.5)"), "got:\n{out}");
     }
 
     #[test]

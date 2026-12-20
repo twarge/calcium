@@ -135,6 +135,53 @@ pub(crate) fn split_coefficient(term: &Expr) -> (Num, Expr) {
     }
 }
 
+/// What is wrong with a `±[…]` that is not one side over and one under.
+pub(crate) const UNEVEN_SIDES: &str =
+    "an uncertainty is one size, or one over and one under: 1 ±[+0.1, -0.05]";
+
+/// The two sides of an uncertainty that is out by more one way than the
+/// other, `±[+over, -under]`, each as how far: `(0.1, 0.05)`. Either side
+/// may be written first, since the signs say which is which, and either
+/// may be nothing. None for a sigma that is one size, the same both ways;
+/// an error for a matrix that is anything but one side over and one under.
+pub(crate) fn uncertainty_sides(sigma: &Expr) -> Option<Result<(Expr, Expr), &'static str>> {
+    let Expr::Matrix(rows) = sigma else {
+        return None;
+    };
+    let [row] = rows.as_slice() else {
+        return Some(Err(UNEVEN_SIDES));
+    };
+    let [first, second] = row.as_slice() else {
+        return Some(Err(UNEVEN_SIDES));
+    };
+    let sign = |side: &Expr| {
+        let (coefficient, _) = split_coefficient(side);
+        if coefficient.is_zero() {
+            0
+        } else if coefficient.is_negative() {
+            -1
+        } else {
+            1
+        }
+    };
+    let (over, under) = match (sign(first), sign(second)) {
+        (0 | 1, 0 | -1) => (first, second),
+        (-1, 0 | 1) | (0, 1) => (second, first),
+        _ => return Some(Err(UNEVEN_SIDES)),
+    };
+    Some(Ok((simplify(over), simplify(&Expr::neg(under.clone())))))
+}
+
+/// An uncertainty of `over` one way and `under` the other, each how far:
+/// the row `uncertainty_sides` reads, or the one size when they are the
+/// same.
+pub(crate) fn uncertainty_of(over: Expr, under: Expr) -> Expr {
+    if simplify(&Expr::sub(over.clone(), under.clone())).is_zero() {
+        return over;
+    }
+    Expr::Matrix(vec![vec![over, simplify(&Expr::neg(under))]])
+}
+
 /// The notation a result should carry: any non-decimal literal in the
 /// expression wins, so `0xFF + 1` answers `0x100`.
 fn radix_of_terms<'a>(terms: impl Iterator<Item = &'a Expr>) -> Radix {
