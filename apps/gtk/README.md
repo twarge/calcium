@@ -1,8 +1,11 @@
 # Calcium for Linux
 
-GTK 4 over the same engine, linked as a crate — no C ABI, no JSON, the
-document layer's own types. A standalone workspace so the main workspace's
-tests never need GTK installed.
+The GTK 4 editor links directly to the Rust engine and uses its document
+types without going through the C ABI or JSON. It has its own workspace
+so you can run the main workspace’s tests without installing GTK.
+
+On Linux, install `libgtk-4-dev` (Debian/Ubuntu) or `gtk4-devel` (Fedora)
+alongside the Rust toolchain. Then build and run the editor.
 
 ```bash
 cd apps/gtk
@@ -10,8 +13,7 @@ cargo build --release
 ./target/release/calcium-gtk
 ```
 
-On Linux, `libgtk-4-dev` (Debian/Ubuntu) or `gtk4-devel` (Fedora) is the
-only prerequisite. On macOS it also builds and runs, for development:
+For development on macOS, run these commands from `apps/gtk`.
 
 ```bash
 brew install gtk4
@@ -22,25 +24,27 @@ export PKG_CONFIG_PATH="$(brew --prefix libffi)/lib/pkgconfig"
 cargo build
 ```
 
-## What is ported
+## Editing
 
-Answers in the text after each `=>`, evaluated and spliced on every edit
-with the caret held still by the same three-case adjustment as the Mac
-editor; deleting an arrow takes its answer with it. Styling from the
-engine's own reports: prose grey, headings scaled by depth, comments,
-token colours, the redefinition underline, inline Markdown (bold, italic,
-code spans, links, list markers). Return steps over answers and continues
-list markers; Ctrl+/ toggles comments on indented lines, Ctrl+] and
-Ctrl+[ indent and outdent; Ctrl+O and Ctrl+S open and save, answers
-materialised on disk and stripped on open. Splices stay off the undo
-stack (irreversible actions), so Ctrl+Z steps over the user's own typing
-only.
+The editor evaluates each edit and replaces the answer after each `=>`.
+It uses the Mac editor’s three rules for adjusting the caret. Delete an
+arrow to remove its answer. Automatic edits bypass the undo stack as
+irreversible actions, so Ctrl+Z undoes your typing.
 
-## Not yet
+- Return skips the answer and continues list markers.
+- Ctrl+/ toggles comments on indented lines. Ctrl+] and Ctrl+[ indent and outdent.
+- Ctrl+O opens a file. Ctrl+S saves it with answers. On open, the editor
+  strips saved answers before recomputing them.
 
-Completions, value scrubbing, prose spelling, per-document view state,
-pinch zoom, and the distraction-free chrome. The evaluation is always
-inline — the measured fallback the Apple editors use is not ported.
+The engine identifies prose (grey), heading levels (scaled by depth),
+comments, token colours and redefinitions (underlined). Inline Markdown
+covers bold, italic, code spans, links and list markers.
+
+## Differences from the Apple editors
+
+GTK always evaluates inline, even when a refresh takes more than half a
+frame. It still lacks completions, value scrubbing, prose spelling,
+per-document view state, pinch zoom and the distraction-free chrome.
 
 ## Flatpak
 

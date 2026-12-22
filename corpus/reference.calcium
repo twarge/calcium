@@ -1,9 +1,8 @@
 # Calcium reference
 
-Systematic coverage of the language, one section per feature. Every `=>` is a test; `cargo test` fails if any of them stops holding.
+Each `=>` is an expectation checked by `cargo test`.
 
-Where a result could reasonably be printed more than one way, this file records the convention the engine actually follows: terms ordered by name with the constant last, units spaced unless they are symbols, and answers rounded to four decimal places unless `@precision` says otherwise.
-
+Calcium orders terms by name and puts the constant last. It leaves a space before units unless they are symbols. Answers round to four decimal places unless you set `@precision`.
 
 ## Numbers
 
@@ -122,7 +121,7 @@ A name cannot contain the word `in`, which is reserved for conversions.
 
 ### Redefinition
 
-A definition holds an expression, not a snapshot, so redefining an input updates every answer that depends on it — including ones written earlier.
+Calcium resolves names when it uses a definition. Redefining an input changes subsequent uses of earlier definitions.
 
     base   = 10
     scaled = base * 3 => 30
@@ -287,7 +286,7 @@ A conversion that lands on exactly one still prints the one: a bare `atm` reads 
 
 ### Physical constants
 
-Spelled out in words, so they collide with nothing. `h` is the henry, `e` is Euler's number, and `k` is too useful as a variable to spend on Boltzmann.
+Most constants have long names to avoid collisions. `h` is Planck’s constant, `H` is the henry and `e` is Euler’s number. Use `boltzmann constant` to leave `k` free.
 
     speed of light in m/s          => 299,792,458 m/s
     h in J*s                       => 6.6261e-34 J*s
@@ -492,7 +491,7 @@ A range doubles as a measurement with a tolerance.
 
 ## Plots
 
-A `plot(...)` line draws a chart below itself. The first name the document does not define becomes the horizontal axis, swept over -1..1 unless told otherwise. A sample that refuses to be a real number — a pole, a symbolic leftover — is a gap in the curve, not an error.
+`plot(...)` draws a chart below the line. Calcium sweeps the first undefined name from -1 to 1 by default. Poles and unresolved symbols leave gaps in the curve.
 
     plot(v^3 - v)
 
@@ -573,7 +572,7 @@ Anything after a `#` is ignored.
 
 ## Shadowing
 
-A name you define wins over the built-in table wherever *you* use it — but the table's own internal references are resolved against the table itself. Defining `T` as a temperature does not reach inside `gauss = T/10000` and turn the tesla into degrees; magnetometry documents do exactly this.
+Document definitions override built-ins in your expressions. The prelude resolves its own names internally, so magnetometry calculations can use `T` for temperature while `gauss = T/10000` still refers to tesla.
 
     T = 125 degC
     T in K             => 398.15 K

@@ -1,16 +1,16 @@
 # calcium-cli
 
-The command line for [Calcium](https://github.com/twarge/calcium):
-Markdown documents in which any line can be a calculation. Write
-`2 + 2 =>` and the answer belongs after the arrow.
+Use [Calcium](https://github.com/twarge/calcium) from the command line to
+evaluate calculations in Markdown. Write `2 + 2 =>` and `calcium run`
+prints the line with the answer after the arrow.
 
 ## Install
+
+Install the `calcium` binary with Cargo.
 
 ```bash
 cargo install calcium-cli
 ```
-
-installs the `calcium` binary.
 
 ## Use
 
@@ -20,15 +20,16 @@ calcium check doc.calcium    # recompute answers, report what disagrees
 calcium kinds doc.calcium    # how each line reads: heading, prose, code
 ```
 
-`run` writes fresh answers after each `=>` and prints the result — pipe
-it back to the file to update a document in place. `check` makes any
-document a test: because a Calcium file carries its own answers, `check`
-recomputes every one and reports lines whose stored answer disagrees,
-with a pass count at the end. `kinds` shows the engine's reading of each
-line, useful when a line you meant as a calculation is being taken as
-prose (indent it) or vice versa.
+To update a document, write the output of `run` to a separate file and
+review it before replacing the original. Redirecting output to the input
+file can truncate it before Calcium reads it.
 
-A document, briefly:
+Use `check` to compare saved answers with fresh results. It reports each
+mismatch and a final pass count. If a calculation gets skipped, use
+`kinds` to see how Calcium classified the line. Indent it to force a
+calculation.
+
+## Example
 
 ```
     fuel = 12 gallon
@@ -38,7 +39,7 @@ A document, briefly:
     walking speed in furlongs/fortnight => 2,688 furlongs/fortnight
 ```
 
-Units are algebra, arithmetic is exact, equations solve symbolically.
+Calcium cancels units algebraically, keeps fractions exact and solves equations symbolically.
 The engine is [calcium-core](https://crates.io/crates/calcium-core);
 the macOS/iOS apps and the web demo are in the
 [repository](https://github.com/twarge/calcium). Apache-2.0.

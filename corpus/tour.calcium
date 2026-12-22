@@ -1,9 +1,7 @@
 # A tour of Calcium
 
-This document is both a tutorial and a test. Every `=>` below is checked by
-`cargo test`, so if the engine ever stops agreeing with it, the build fails.
-
-Write `=>` anywhere and the answer appears to its right.
+Type `=>` after a calculation. Calcium writes the answer to its right.
+Try changing a number below. `cargo test` checks each saved answer.
 
     2 + 2       => 4
     7 * 6       => 42
@@ -41,8 +39,7 @@ to exponent notation.
 
 ## Variables
 
-A name and a value. The name may contain spaces, which is what makes a
-document readable.
+Use `=` to name a value. Names can contain spaces.
 
     radius = 3
     area   = pi * radius^2 => 28.2743
@@ -52,8 +49,7 @@ document readable.
       = pi * wheel diameter in m
       => 2.0747 m
 
-Definitions are recomputed, not frozen. Change an input and everything
-downstream follows.
+Change an input and Calcium recalculates every answer that uses it.
 
     side   = 4
     volume = side^3 => 64
@@ -111,8 +107,8 @@ Compound units work the same way.
     12 V * 2 A in W      => 24 W
     100 W * 1 hour in kJ => 360 kJ
 
-Unlike quantities stay apart until you ask for a conversion. This is on
-purpose: it keeps a schedule readable instead of collapsing it into seconds.
+Calcium keeps days and weeks separate until you ask for a conversion.
+That keeps a schedule readable without turning every duration into seconds.
 
     build time = 4 days + 3 weeks => 4 days + 3 weeks
     build time in days            => 25 days
@@ -200,7 +196,7 @@ applies, so units and scale factors act on the whole measurement.
     thickness   => (2 ± 0.1) mm
     4 * 2 ± 0.1 => 8 ± 0.4
 
-With `@sigfigs`, decimal points measure how much of a literal is real: `2.0`
+With `@sigfigs`, the decimal point signals precision. `2.0`
 has two significant figures, `2.` has one, and a bare `2` is exact.
 
     @sigfigs

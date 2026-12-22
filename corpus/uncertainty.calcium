@@ -1,11 +1,9 @@
 # Uncertainty
 
-Measured values carry their errors through calculations three ways: a range
-is a worst-case interval, `±` is a one-sigma uncertainty propagated by
-first-order error analysis — the same both ways, or more one way than the
-other — and under `@sigfigs` a decimal point marks how much of a literal is
-real. Every expectation below was derived by hand.
-
+Use a range for hard bounds or `±` for one-sigma uncertainty. Calcium
+propagates symmetric and asymmetric uncertainties by first-order error
+analysis. With `@sigfigs`, a decimal point indicates the precision of a
+literal. We derived the expected results below by hand.
 
 ## Intervals
 
@@ -106,37 +104,36 @@ is rounded to match, which is why `70 ± 4.5177` above reads `70 ± 4.5`.
 
 ## More one way than the other
 
-A value that may be out by more one way than the other says each side in
-brackets, the side over with its `+` and the side under with its `-`. A
-side may be nothing: a bore reamed to size is never under.
+For asymmetric uncertainty, put the upper and lower errors in brackets.
+A reamed bore can be oversize with zero allowance below nominal.
 
     bore = 6 ±[+0.012, -0.0] mm
 
     bore => (6 ±[+0.012, -0]) mm
     1 ±[+0.1, -0.05] => 1 ±[+0.1, -0.05]
 
-The signs say which side is which, so the order is free; and the same both
-ways is the one size.
+The signs identify the upper and lower errors in either order. Equal
+errors give the same result as a single symmetric uncertainty.
 
     1 ±[-0.05, +0.1] => 1 ±[+0.1, -0.05]
     1 ±[+0.1, -0.1]  => 1 ± 0.1
 
-Each side follows the result. What a value is over by stays over through
-anything that rises with it, and turns under through anything that falls.
+An increasing function preserves the two sides. A decreasing function
+swaps them, as in `10 mm - bore`.
 
     2*bore        => (12 ±[+0.024, -0]) mm
     bore^2        => (36 ±[+0.14, -0]) mm^2
     bore in um    => (6,000 ±[+12, -0]) um
     10 mm - bore  => (4 ±[+0, -0.012]) mm
 
-It fuses with its number as the one size does, and reads like `+` and `-`
-after anything else.
+Like symmetric `±`, the bracketed form binds directly to a numeric
+literal. After other expressions it has the precedence of `+` and `-`.
 
     4 * 2 ±[+0.1, -0.2] => 8 ±[+0.4, -0.8]
     x ±[+0.5, -0.25]    => 12 ±[+0.5, -0.25]
 
-With other errors each side is summed apart, in quadrature: over is
-sqrt(0.012^2 + 0.02^2), under is the pin's 0.02 alone.
+Combine independent errors in quadrature on each side. The upper error
+is sqrt(0.012^2 + 0.02^2). Only the pin contributes to the lower error (0.02).
 
     pin = 5 ± 0.02 mm
 
@@ -168,9 +165,9 @@ is uncertain by half its place. `2.0` carries two significant figures,
     4.00/3.00  => 1.333
     0.75 * 795 => 596
 
-The implied errors propagate through the same machinery as `±`, and the
-result is cut where its digits stop meaning anything. A written `±`
-supersedes what its literals would imply, and keeps the explicit form.
+Calcium propagates implied errors like `±` and rounds the result to the
+precision they support. An explicit `±` overrides the implied uncertainty
+and remains visible in the answer.
 
     (2 ± 0.5) * 3.11 => 6.2 ± 1.6
 

@@ -1,12 +1,9 @@
 # Developing Calcium
 
-The developer's notes: how Calcium is built and tested, how it works, and what
-to know before changing it. The app's page, for people who use it, is
-[README.md](../README.md).
-
-A Markdown text editor where any line can be a calculation, recomputed as you
-type. Write `2 + 2 =>` and the answer appears beside it — and is saved into the
-file:
+Calcium recalculates Markdown as you type. Enter `2 + 2 =>` and the Swift
+editor writes the Rust engine’s answer into the file. For a walkthrough,
+see [README.md](../README.md). For the interface tradeoffs, see
+[Why Rust with a Swift UI](#why-rust-with-a-swift-ui).
 
 ```
     distance   = 420 miles
@@ -20,21 +17,18 @@ file:
 Change `efficiency` and every answer below it updates. The file is plain
 Markdown, so it can be mailed, committed to git, or opened in any editor.
 
-A Rust engine with a Swift document app on top. See
-[Why Rust with a Swift UI](#why-rust-with-a-swift-ui) for where the split falls.
-
 ```
 crates/calcium-core/    the engine — lexer, parser, simplifier, solver, units
-crates/calcium-ffi/     C ABI: three functions over String -> String
+crates/calcium-ffi/     C ABI: document and editor operations over C strings
 crates/calcium-cli/     `calcium run` / `calcium check` / `calcium typst`
-apps/Calcium/           the macOS app
+apps/Calcium/           the macOS and iOS app
 corpus/                 hand-written test documents
 tests/golden.rs         runs the corpus as a regression test
 ```
 
-## Status
+## Running the tests
 
-238 unit tests, plus 379 end-to-end expectations in `corpus/`, all passing.
+The four corpus files contain 379 expected answers.
 
 | Document | Expectations |
 |---|---|
@@ -51,9 +45,7 @@ cargo run -p calcium-cli -- run corpus/tour.calcium   # rewrite a document
 cargo run -p calcium-cli -- typst doc.calcium         # convert to Typst markup
 ```
 
-Because a document carries its own answers, any document is a test: `check`
-recomputes every `=>` and reports what disagrees. That works on your own files
-too, not just the corpus.
+Run `check` on any saved document to compare each `=>` with a fresh answer.
 
 `typst` turns a document into Typst markup: prose stays prose, and every
 calculation becomes a display equation with its freshly computed answer folded
@@ -64,11 +56,11 @@ through ordinary trailing comments — `operating current  # I` — so the
 section is invisible to evaluation and `check`, and typesets as a notation
 table.
 
-The corpus is written by hand rather than generated from this engine — a corpus
-blessed from its own output would pass by construction and prove nothing.
-Numeric answers were derived independently with exact `Fraction` arithmetic in
-Python; algebraic ones by working out the algebra. Writing them that way
-immediately turned up five real bugs: recursive functions never reached their
+Derive expected answers independently. Generating them with Calcium would
+preserve its mistakes. We used Python’s exact `Fraction` arithmetic for
+numeric results and worked out the algebra by hand.
+
+The first comparison exposed five bugs. Recursive functions never reached their
 base case, `0xFF + 1` refused to add, products of sums like `(2 + 3i)*(2 - 3i)`
 were left unexpanded, `tod` dropped coefficients of 1, and `x^-1` printed
 instead of `1/x`.
@@ -79,49 +71,41 @@ between exact rationals and floats, and the engine has the exact one.
 
 ## The app
 
-Open `apps/Calcium.xcodeproj` and build, or equivalently `make mac` /
-`make ios` — the same build either way: one Xcode project, whose
-pre-build phase compiles the Rust engine.
+Build the single macOS and iOS target in `apps/Calcium.xcodeproj`, or run
+`make mac` or `make ios`. The Xcode pre-build phase compiles Rust.
 
-A document-based app for macOS and iOS from a single target: `DocumentGroup`
-with an `NSTextView` editor on the Mac and a `UITextView` editor on iOS, both
-speaking the same in-text answer model to the same Rust engine. On the Mac it
-has the find bar, Find menu and replace-all that TextEdit has. It opens
-`.calcium` files and, as an alternate handler, `.calca` — and nothing else,
-so the document browser and its recents are not flooded with every text file
-on the system. The format is plain text; renaming a file to `.calcium` is
-all it takes.
+`DocumentGroup` hosts an `NSTextView` on macOS and a `UITextView` on iOS.
+The Mac editor supports TextEdit’s find bar, Find menu and replace-all.
+Calcium registers for `.calcium` and as an alternate handler for `.calca`.
+Registering for all plain text would fill the document browser and recents
+with unrelated files. To open a plain text file, rename it to `.calcium`.
 
-Preferences (⌘,) hold the default font size, the ligature toggle, and whether
-the title bar hides. The editing preferences — prose face, ligatures,
-completions, proofing, the starter text — follow the user between devices
-through iCloud's key-value store; font size, title bar and colours stay with
-the device. Zoom and cursor position are remembered *per document*, in
-an extended attribute on the file — the TextEdit mechanism — because view state
-belongs to the document but must not appear in it; a `.calcium` file is plain
-text and stays that way.
+Preferences (⌘,) include default font size, ligatures and title bar visibility.
+The storage location determines which settings follow you.
 
-Set in [Fira Code](https://github.com/tonsky/FiraCode) (SIL OFL 1.1, bundled in
+- iCloud’s key-value store syncs prose face, ligatures, completions,
+  proofing and starter text.
+- Font size, title bar visibility and colours stay on the device.
+- Like TextEdit, Calcium saves zoom and cursor position in an extended
+  attribute on each file. The Markdown stays plain text.
+
+The editor uses [Fira Code](https://github.com/tonsky/FiraCode) (SIL OFL 1.1, bundled in
 `apps/Calcium/Resources/Fonts`), whose ligatures happen to line up with this
 language exactly: `=>`, `!=`, `>=` and `<=` draw as ⇒, ≠, ⩾ and ⩽ — the symbols
 those operators already mean. They are contextual alternates in a monospaced
 face, so they take the same width as the characters they replace and the caret
 still lands between them. Add `.ligature: 0` in `highlight` to turn them off.
 
-**Answers live in the text**, written in after each `=>` as you type.
-Type `1+2=>` and the answer appears *after* the caret, which stays where you
-left it — so Return carries on to the next line, and typing carries on where
-you were.
+### Replacing answers without moving the caret
 
-**Nothing is locked.** The caret goes anywhere, including past the answer, and
-any edit is allowed. Backspacing into an answer deletes a character that is
-immediately written back, so the visible effect is simply that the caret steps
-left. Protecting the answer would take more machinery and read worse; letting it
-be overwritten and restored gets the same result for free. Delete the `=>` and
-its answer goes with it.
+Type `1+2=>` and the answer appears after the caret. Keep typing at the
+same position or press Return to move to the next line.
 
-What that does demand is exact bookkeeping of the insertion point across a
-splice. The boundaries in `adjust(_:for:)` are the whole design:
+Answers remain editable. Backspace deletes a character and the next
+evaluation restores it, so the caret appears to step left. This avoids
+special handling for protected ranges. Deleting `=>` removes the answer.
+
+When replacing text, `adjust(_:for:)` handles three cases.
 
 | Caret relative to the splice | Result |
 |---|---|
@@ -129,7 +113,7 @@ splice. The boundaries in `adjust(_:for:)` are the whole design:
 | inside, up to and including its far end | offset kept, clamped to the new length — this is why backspace reads as a step left |
 | past it | shifted by the change in length |
 
-Things that are easy to get wrong, each fixed because it broke in use:
+### Editor implementation notes
 
 - **Splices bypass the undo stack**, and the text view keeps its *own* undo
   manager. Sharing the window's means sharing it with SwiftUI's document
@@ -144,11 +128,9 @@ Things that are easy to get wrong, each fixed because it broke in use:
   rather than by a second heuristic in the editor. The rule is subtler than it
   looks — an unindented `T = 125 degC` is a calculation, an unindented sentence
   ending in a full stop is not — and a private copy of it drifts.
-- **Recomputation is inline, with a measured escape hatch.** Answers are
-  evaluated and spliced on the keystroke itself; the refresh times itself, and
-  a document that measures over half a frame falls back to waiting for a pause
-  in typing — as do input-method composition and undo, which a splice would
-  disturb.
+- **Time each refresh.** Evaluate and splice on each keystroke. If a refresh
+  takes more than half a frame, wait for a pause in typing. Also defer
+  updates during input-method composition and undo to avoid interrupting them.
 - **Every automatic substitution is off**, including the system's
   double-space-inserts-a-period, which has no per-view property and needs an
   app-domain default. In a prose editor a smart quote is a nicety; here it turns
@@ -223,9 +205,6 @@ leave the Mac alone while they run, unlocked. The shared parts are in
 
 ## Architecture
 
-Two observations shaped everything, and both remove machinery you would
-otherwise expect to need.
-
 **A unit is just a definition.** Units are defined in the language itself —
 `ft = 3048 m / 10000`, `N = kg*m/s^2` — so dimensional analysis is not a
 subsystem, it is ordinary symbolic algebra over symbols that happen to name
@@ -241,7 +220,7 @@ converts. Definitions a *document* makes always expand.
 rewrite, `i^2 -> -1`. That single rule gives `i*i => -1`, `i^43 => -i` and
 `(1 + 2i)*i => i - 2` from the machinery that already collects units.
 
-The rest is conventional:
+### Engine modules
 
 | Module | Role |
 |---|---|
@@ -255,14 +234,14 @@ The rest is conventional:
 | [`format`](../crates/calcium-core/src/format.rs) | Expressions back to source text |
 | [`doc`](../crates/calcium-core/src/doc.rs) | Blocks, prose-vs-code, writing answers back |
 
-### Three things worth knowing before editing
+### Name resolution and formatting
 
 **Definitions are stored unevaluated.** See the redefinition section of
 `corpus/reference.calcium`: `scaled = base * 3` answers `30`, then `base` is
 redefined and the *same* definition answers `60`. A definition is a closure over
 names resolved at use site, never a value captured at definition site.
 
-**The formatter is load-bearing, not cosmetic.** Answers are written *into* the
+**Formatted answers must round-trip.** Answers are written *into* the
 document as text, so whatever `format` prints is what the user edits and what
 gets re-parsed. `render` must produce something `parse_expr` reads back to the
 same tree; `tests/golden.rs` asserts this over every answer in the corpus.
@@ -271,7 +250,7 @@ same tree; `tests/golden.rs` asserts this over every answer in the corpus.
 name, which means a product of units needs an explicit `*`: `N = kg m/s^2` would
 define `N` in terms of a variable literally named `kg m`.
 
-### Grammar corners that are easy to get wrong
+### Parsing rules
 
 *Implicit multiplication binds tighter than explicit.* `2x/3y` is `(2x)/(3y)`,
 but `2*x/3*y` is `((2*x)/3)*y`. This is a real precedence level.
@@ -309,12 +288,14 @@ the lexer only *reads* invariant-culture numbers, so `beta = 12 000,62` fails.
 **Currency rates** are a fixed snapshot and belong behind a refresh mechanism
 before anyone relies on them for money.
 
-**No offset units.** `degC` and `degF` cannot be expressed, because a unit here
-is a *definition* and conversion is multiplication — there is nowhere to put the
-+273.15. It is the one place the "a unit is just a definition" idea does not
-reach. Kelvin works, since it scales from zero like everything else.
+**Temperature differences.** `in` applies zero-point offsets for `degC`
+and `degF`. Kelvin scales from absolute zero. Outside a conversion, the
+algebra only tracks degree sizes. It cannot distinguish a difference from
+a reading, so `(30 degC - 20 degC) in K` gives `283.15 K` instead of `10 K`.
 
-**The unit table is a table**, and will always be missing something. Adding a
+## Extending the prelude
+
+Adding a
 unit is one line in
 [`prelude.calcium`](../crates/calcium-core/src/prelude.calcium); SI prefixes are
 applied programmatically in both symbol and spelled-out form, so defining `T`
@@ -330,34 +311,38 @@ between the two kinds with a `#!constants` / `#!units` marker, because a
 constant must fold into arithmetic wherever it appears while a unit must stay
 symbolic until an `in` conversion asks otherwise.
 
-**Plots follow Calca's format.** `plot(sin(5t * 2pi))` draws an expression in
-its free variable over the default range −1..1; a range as the last argument
-(`plot(sin(t), 0..2pi)`) or a named binding (`plot(x^2, x = 0..10)`) sets the
-domain; several arguments are several series on one chart; an array plots
-against its index and a two-column matrix is (x, y) data. Arrays steer the
-sampling too, Calca's way: a trailing array gives the exact x coordinates, so
-`plot(sin(x), [0, pi/4, pi/2])` evaluates at just those points and
-`plot(ys, xs)` pairs two arrays into (x, y) data; a two-entry array in a swept
-variable is a parametric curve — `plot([cos(t), sin(t)], 0..2pi)` draws the
-circle. A range can also sit behind a name (`span = 0..10`, `plot(f, span)`)
-or carry a unit — `plot(height of ball(t), 0..1.5s)` binds each sample as a
-quantity, `t = 0.37s`, so a formula written for dimensioned time keeps its
-dimensions. The engine samples —
-the same environment, the same line-by-line evaluation — and hands finite
-points to whoever is drawing: the Mac and iOS editors draw the chart inline
-below the plot's own line, and `calcium typst` typesets it as a
-[lilaq](https://lilaq.org) diagram. A sample that is not a real number — a
-pole, a symbolic leftover — is a gap in the curve, not an error. The axis
-names its unit — `t (s)` — everywhere the chart is drawn. On the Mac,
-dragging a chart's bottom edge resizes every chart (one height, kept as a
-preference), right-clicking one exports it as SVG or PDF, or its points as
-CSV, and dragging the chart itself carries it out of the window as an SVG
-file. A plain click on a chart still just places the caret.
+## Plots
 
-**`#?` resolves on-device.** Write `mass of earth = #?` and, where Apple
-Intelligence is available, the reply replaces the `#?` — through the ordinary
-editing path, so it is the author's text and undo takes it back out. A line is
-asked once; undoing the reply does not re-ask.
+Calcium follows Calca’s plot syntax. `plot(sin(5t * 2pi))` sweeps the
+free variable from −1 to 1. Pass several expressions to overlay series.
+
+- Set the domain with `plot(sin(t), 0..2pi)` or bind the variable explicitly
+  with `plot(x^2, x = 0..10)`. You can reuse a range with `span = 0..10`
+  and `plot(f, span)`.
+- In `plot(height of ball(t), 0..1.5s)`, each sample carries units
+  (for example, `t = 0.37s`). The axis reads `t (s)`.
+- An array plots against its index. A two-column matrix supplies (x, y)
+  pairs. In `plot(ys, xs)`, the last array supplies the x coordinates.
+- `plot(sin(x), [0, pi/4, pi/2])` samples only the listed points.
+- A two-entry array with a swept parameter defines a parametric curve.
+  `plot([cos(t), sin(t)], 0..2pi)` draws a circle.
+
+The engine samples in the document’s evaluation environment and passes
+finite points to the renderer. The Mac and iOS editors draw inline below
+the plot line. `calcium typst` produces a [lilaq](https://lilaq.org) diagram.
+A sample that is not a real number — a
+pole, a symbolic leftover — is a gap in the curve, not an error.
+On the Mac, click a chart to place the caret. Drag its bottom edge to
+resize all charts. Calcium saves one height in preferences. Right-click
+to export SVG, PDF or CSV data, or drag the chart out as an SVG file.
+
+## On-device lookup
+
+With Apple Intelligence available, `mass of earth = #?` replaces `#?`
+with the on-device reply through the usual editing path. Undo removes
+the reply without asking again. Calcium asks once per line.
+
+## Document scope
 
 Headings are presentational only — they do not scope names. There is one
 namespace, and a redefinition wins from that point down. That matches Calca,
@@ -366,27 +351,21 @@ expect the latest value throughout.
 
 ## Why Rust with a Swift UI
 
-The core is one pure function — `evaluate(documentText) -> [LineResult]`. String
-in, a flat array of answers out. No object graph crosses the boundary, no
-callbacks, no shared mutable state. That is the best case for a language split,
-and it is why the usual regret about Rust cores (a chatty, stateful interface)
-does not apply.
+The Swift editor sends document text to Rust and gets a list of answers
+back. This keeps evaluation stateless across the boundary. A design that
+required callbacks or shared mutable objects would be harder to maintain.
 
-Three reasons, in order of weight:
-
-1. **The FFI surface is tiny and pure.** It came out at three functions —
-   evaluate, rewrite, strip — hand-written in
-   [`calcium-ffi`](../crates/calcium-ffi/src/lib.rs) rather than generated, because
-   a code generator would have added a build step, a version to keep in sync and
-   a layer to debug through, in exchange for marshalling that fits on one
-   screen. Answers cross as JSON and the cost is not measurable at document
-   scale.
-2. **Exact arithmetic.** A CAS needs exact rationals and bignums or
-   simplification drifts. `num-rational` + `num-bigint` hand you this; in Swift
-   you would be writing BigInt. This argument holds even without a Linux port.
-3. **Portability compounds.** The same core gets Linux, WASM, a CLI, and
-   Windows. Swift-on-Linux would buy only Linux, and SwiftUI does not cross the
-   line either way — a Linux UI is a rewrite regardless.
+1. **Interface.** [`calcium-ffi`](../crates/calcium-ffi/src/lib.rs) exposes
+   evaluation, rewriting, stripping and editor queries over a hand-written
+   C ABI. Answers cross as JSON. At document scale the measured cost was
+   negligible. Generating bindings would add a build step and a tool
+   version to maintain for relatively little marshalling code.
+2. **Exact arithmetic.** Symbolic simplification depends on exact rational
+   arithmetic. Rust’s `num-rational` and `num-bigint` saved us implementing
+   arbitrary-precision integers in Swift.
+3. **Portability.** The CLI, GTK editor and WebAssembly demo share the
+   engine. A Windows port could reuse it too. Swift runs on Linux, but
+   the SwiftUI editor would still need a replacement.
 
 ## Next steps
 

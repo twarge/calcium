@@ -1,14 +1,9 @@
 # Worked examples
 
-Realistic documents rather than isolated expressions: each section is the sort
-of thing someone would actually open the app to work out. Every `=>` is a test.
-
-The numeric answers here were computed independently, with Python's exact
-`Fraction` arithmetic rounded the same way, rather than copied from this engine.
-Worth noting that the float version of the same check disagreed in the fourth
-decimal on the mortgage total: the engine keeps rationals exact until display,
-so it is the float that drifts.
-
+Each `=>` is a test. We checked the numbers independently with Python’s
+exact `Fraction` arithmetic and the same rounding rules. Using floating
+point changed the fourth decimal place of the mortgage total. Calcium
+keeps the fractions exact until it displays the result.
 
 ## A road trip
 
@@ -19,8 +14,7 @@ so it is the float that drifts.
     fuel needed = distance / efficiency => 14 gallon
     trip cost   = fuel needed * fuel price => $48.3
 
-Halving the efficiency doubles the cost, which is the point of writing it this
-way rather than typing the number into a calculator.
+Try halving the efficiency. The trip cost doubles.
 
     efficiency = 15 miles/gallon
     trip cost => $96.6
