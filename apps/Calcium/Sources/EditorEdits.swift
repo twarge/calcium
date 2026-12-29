@@ -179,21 +179,28 @@ enum AnswerSplicer {
         return NSMaxRange(line)
     }
 
-    /// Expand only a deletion inside an actual arrow. Whole-line replacements,
-    /// pasted prose and document loads never consult a previous answer.
+    /// A deletion that takes an arrow, or part of one, takes the rest of its
+    /// answer too: left behind, that would read as the author's own text. Nil
+    /// for any other, including one that already reaches the answer's end.
+    /// Whole-line replacements, pasted prose and document loads never consult
+    /// a previous answer.
     static func deletion(
         _ range: NSRange, in source: String, slots: (String) -> [AnswerSlot]
     ) -> NSRange? {
         let text = source as NSString
-        guard (1...2).contains(range.length), range.location <= text.length - range.length,
-              [">", "=>", "⇒"].contains(text.substring(with: range)) else { return nil }
+        // Asking for the slots parses the document, so first rule out the
+        // deletions that hold no part of an arrow.
+        guard range.length > 0, range.location <= text.length - range.length,
+              text.rangeOfCharacter(from: CharacterSet(charactersIn: "=>⇒"), range: range)
+                  .location != NSNotFound else { return nil }
         let lines = text.engineLineRanges()
         for slot in slots(source) where lines.indices.contains(slot.line) && slot.end > slot.start {
             let line = lines[slot.line]
-            guard range.location >= line.location + slot.arrow,
-                  NSMaxRange(range) == line.location + slot.start, slot.end <= line.length
+            let end = line.location + slot.end
+            guard slot.end <= line.length, range.location < line.location + slot.start,
+                  NSMaxRange(range) > line.location + slot.arrow, NSMaxRange(range) < end
             else { continue }
-            return NSRange(location: range.location, length: line.location + slot.end - range.location)
+            return NSRange(location: range.location, length: end - range.location)
         }
         return nil
     }
@@ -224,66 +231,102 @@ enum AnswerSplicer {
     }
 }
 
-/// Native undo records UTF-16 offsets in the buffer before evaluation. Register
-/// a companion action in the same group, even when evaluation will finish
-/// later. Undo removes generated changes first. Redo restores them last.
+/// Keeps generated answers out of the way of native undo.
+///
+/// The text view's undo actions hold offsets into the text as it was when the
+/// author made each edit. Answers written since would shift them, so an edit
+/// may only be undone or redone in exactly that text. Two things see to it:
+///
+/// - What answers have changed since the last edit is taken back when an undo
+///   or redo begins, and evaluated afresh when it ends.
+/// - What they had changed by the time of an edit becomes an undo action of
+///   its own, registered just before the edit's and in the same group. Undo
+///   takes it back after the edit, and redo makes it again before the edit.
+///
+/// An edit that no answer has changed before registers nothing, so the text
+/// view goes on merging a run of typing into one step.
 @MainActor
-final class AnswerHistory {
+final class AnswerHistory: NSObject {
     typealias Edit = AnswerSplicer.Edit
 
-    private final class Batch {
+    /// Edits in the order to make them, and those that take them back.
+    private struct Changes {
         var forward: [Edit] = []
         var backward: [Edit] = []
     }
 
-    private weak var current: Batch?
+    /// Writes edits into the text view, without registering them for undo.
+    var apply: ([Edit]) -> Void = { _ in }
+    /// An undo or redo is over, and the answers it left need evaluating.
+    var settled: () -> Void = {}
 
-    func reset() { current = nil }
+    /// What answers have changed since the last edit of the author's.
+    private var pending = Changes()
+    private weak var manager: UndoManager?
 
-    /// Returns true during native replay, when evaluation must wait.
-    func begin(_ manager: UndoManager?, apply: @escaping ([Edit]) -> Void) -> Bool {
-        guard let manager, manager.isUndoRegistrationEnabled else {
-            reset()
-            return false
-        }
-        if manager.isUndoing || manager.isRedoing {
-            reset()
-            return true
-        }
-        // Coalesced keystrokes reuse the original typing action.
-        if manager.groupingLevel > 0 {
-            let batch = Batch()
-            current = batch
-            register(batch, with: manager, apply: apply)
-        }
-        return false
+    /// The text was replaced outright: nothing recorded is about it.
+    func reset() {
+        pending = Changes()
+        manager?.removeAllActions(withTarget: self)
     }
 
+    /// An edit of the author's is about to be made, and registered.
+    func willEdit(_ manager: UndoManager?) {
+        guard let manager, manager.isUndoRegistrationEnabled,
+              !manager.isUndoing, !manager.isRedoing else { return }
+        follow(manager)
+        guard !pending.forward.isEmpty else { return }
+        register(pending, with: manager)
+        pending = Changes()
+    }
+
+    /// Answers are about to be written over `text`, last edit first.
     func record(_ edits: [Edit], in text: NSString) {
-        guard let current else { return }
-        current.forward += edits
-        // Edits run right to left. Undoing left to right restores the
-        // original offsets before the next replacement.
+        pending.forward += edits
         for edit in edits {
             let range = NSRange(location: edit.range.location, length: edit.replacement.utf16.count)
-            current.backward.append((range, text.substring(with: edit.range)))
+            pending.backward.insert((range, text.substring(with: edit.range)), at: 0)
         }
     }
 
-    private func register(_ batch: Batch, with manager: UndoManager,
-                          apply: @escaping ([Edit]) -> Void) {
+    private func register(_ changes: Changes, with manager: UndoManager) {
         // Keep the history alive for this action without retaining the view.
         manager.registerUndo(withTarget: self) { [self, weak manager] _ in
             MainActor.assumeIsolated {
                 guard let manager else { return }
-                register(batch, with: manager, apply: apply)
-                // An edit undone before its first evaluation can still
-                // produce answers after redo. Include those in its next undo.
-                current = manager.isRedoing ? batch : nil
-                if !batch.forward.isEmpty {
-                    apply(manager.isUndoing ? batch.backward.reversed() : batch.forward)
-                }
+                register(changes, with: manager)
+                apply(manager.isUndoing ? changes.backward : changes.forward)
             }
         }
+    }
+
+    private func follow(_ manager: UndoManager) {
+        guard manager !== self.manager else { return }
+        let center = NotificationCenter.default
+        center.removeObserver(self)
+        self.manager = manager
+        for name in [Notification.Name.NSUndoManagerWillUndoChange, .NSUndoManagerWillRedoChange] {
+            center.addObserver(self, selector: #selector(willReplay), name: name, object: manager)
+        }
+        for name in [Notification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange] {
+            center.addObserver(self, selector: #selector(didReplay), name: name, object: manager)
+        }
+    }
+
+    @objc private func willReplay(_ note: Notification) {
+        guard isFollowed(note) else { return }
+        let changes = pending.backward
+        pending = Changes()
+        if !changes.isEmpty { apply(changes) }
+    }
+
+    @objc private func didReplay(_ note: Notification) {
+        if isFollowed(note) { settled() }
+    }
+
+    /// Notifications name their manager by address, which a new one can take
+    /// over from one that is gone.
+    private func isFollowed(_ note: Notification) -> Bool {
+        manager != nil && note.object as? UndoManager === manager
     }
 }

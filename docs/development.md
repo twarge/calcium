@@ -143,12 +143,15 @@ When replacing text, `adjust(_:for:)` handles three cases.
 
 ### Editor implementation notes
 
-- **Answers share the native undo group with the edit that produced them.**
-  The editor records replacements in both directions. Undo removes generated
-  changes before the text view replays its saved offsets. Redo restores them
-  afterwards. A deferred evaluation can fill in the same group after typing.
-  AppKit uses the window’s undo manager. UIKit uses the text view’s manager
-  and `replace(_:withText:)` because changing storage directly clears its history.
+- **An edit is undone and redone in exactly the text it was made in.** The text
+  view’s undo actions hold offsets into that text, and answers written since
+  would shift them. `AnswerHistory` takes back what answers have changed since
+  the last edit when an undo or redo begins, and evaluates afresh when it ends.
+  When the author edits after answers have changed, those changes become an undo
+  action of their own, registered just before the edit’s and in the same group.
+  Otherwise nothing is registered, so a run of typing stays one step. AppKit uses
+  the window’s undo manager. UIKit uses the text view’s manager and
+  `replace(_:withText:)` because changing storage directly clears its history.
 - **Anything reasoning about where an answer sits reads the live text**, never a
   cached range. Cached ranges are one refresh out of date while you type.
 - **The AppKit splice ends with `didChangeText()`.** Mutating the text storage directly

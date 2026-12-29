@@ -45,6 +45,7 @@ struct EditorView: NSViewRepresentable {
         configure(textView)
         context.coordinator.applyProofing(to: textView)
         textView.delegate = context.coordinator
+        context.coordinator.keepHistory(of: textView)
         textView.string = text
 
         // Pinch on the trackpad scales the type. The recognizer spares us a
@@ -444,9 +445,30 @@ struct EditorView: NSViewRepresentable {
                   textView.selectedRanges.count == 1, textView.undoManager?.isUndoing != true,
                   textView.undoManager?.isRedoing != true,
                   let expanded = AnswerSplicer.deletion(range, in: textView.string, slots: Engine.answerSlots)
-            else { return true }
+            else {
+                // Asked before the text view registers the edit for undo.
+                history.willEdit(textView.undoManager)
+                return true
+            }
             textView.insertText("", replacementRange: expanded)
             return false
+        }
+
+        /// Ties the answer history to its text view.
+        func keepHistory(of textView: NSTextView) {
+            history.apply = { [weak self, weak textView] edits in
+                guard let self, let textView else { return }
+                applyEdits(edits, to: textView)
+                parent.text = textView.string
+            }
+            history.settled = { [weak self, weak textView] in
+                guard let self, let textView else { return }
+                if session.canEvaluateInline, !textView.hasMarkedText() {
+                    refreshAnswers(in: textView)
+                } else {
+                    scheduleRefresh(of: textView)
+                }
+            }
         }
 
         func textDidChange(_ notification: Notification) {
@@ -456,13 +478,9 @@ struct EditorView: NSViewRepresentable {
             // inline pass out, and each falls back to the pause: an
             // input-method composition (never interrupt marked text), an
             // undo or redo replay (a splice would shift the ranges the undo
-            // stack recorded), and a document that last measured too slow to
+            // stack recorded; `history` says when it is over), and a document that last measured too slow to
             // evaluate between keystrokes.
-            let undoBusy = history.begin(textView.undoManager) { [weak self, weak textView] edits in
-                guard let self, let textView else { return }
-                self.applyEdits(edits, to: textView)
-                self.parent.text = textView.string
-            }
+            let undoBusy = textView.undoManager.map { $0.isUndoing || $0.isRedoing } ?? false
             if !undoBusy, !textView.hasMarkedText(), session.canEvaluateInline {
                 refreshAnswers(in: textView)
                 // `#?` queries still wait for the typing to stop: each reply

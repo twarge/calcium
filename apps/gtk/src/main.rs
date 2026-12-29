@@ -111,9 +111,12 @@ fn build_window(app: &gtk::Application) {
             return;
         }
         let removed = buffer.text(from, to, true);
-        *ed.pending_delete.borrow_mut() = match removed.as_str() {
-            ">" | "=>" | "⇒" => arrow_deletion(&ed.text(), from.offset(), to.offset()),
-            _ => None,
+        // Finding an arrow parses the document, so first rule out the
+        // deletions that hold no part of one.
+        *ed.pending_delete.borrow_mut() = if removed.contains(['=', '>', '⇒']) {
+            arrow_deletion(&ed.text(), from.offset(), to.offset())
+        } else {
+            None
         };
     });
 
@@ -700,14 +703,19 @@ fn save_document(path: &std::path::Path, text: &str) -> Result<(), glib::Error> 
         .map(|_| ())
 }
 
-/// Only a deletion ending at a parsed arrow can remove its answer. If a
+/// A deletion that takes an arrow, or part of one, takes the rest of its
+/// answer too: left behind, that would read as the author's own text. If a
 /// paste or another edit follows, the snapshot no longer matches.
 fn arrow_deletion(text: &str, from: i32, to: i32) -> Option<(String, i32, i32)> {
     let lines = line_table(text);
     for slot in doc::answer_slot_list(text) {
         let (offset, line) = lines.get(slot.line)?;
         let at = |byte| offset + line[..byte].chars().count() as i32;
-        if from >= at(slot.arrow) && to == at(slot.start) && slot.end > slot.start {
+        if slot.end > slot.start
+            && from < at(slot.start)
+            && to > at(slot.arrow)
+            && to < at(slot.end)
+        {
             let snapshot = text
                 .chars()
                 .take(from as usize)
@@ -868,7 +876,22 @@ mod tests {
             arrow_deletion("🧮\n2+2 => 4; 3+3 ⇒ 6", 7, 8),
             Some(("🧮\n2+2 = 4; 3+3 ⇒ 6".into(), 7, 9))
         );
+        // Any deletion that takes the arrow, however much else it takes.
+        for (from, to, kept) in [
+            (2, 6, "2+ 4"),
+            (4, 7, "2+2 4"),
+            (0, 6, " 4"),
+            (4, 5, "2+2 > 4"),
+        ] {
+            let end = from + 8 - to;
+            assert_eq!(
+                arrow_deletion("2+2 => 4", from, to),
+                Some((kept.into(), from, end))
+            );
+        }
         assert!(arrow_deletion("2+2 => 4", 0, 8).is_none());
+        assert!(arrow_deletion("2+2 => 4", 0, 4).is_none());
+        assert!(arrow_deletion("2+2 =>", 4, 5).is_none());
         assert!(arrow_deletion("Chapter 4", 7, 8).is_none());
     }
 

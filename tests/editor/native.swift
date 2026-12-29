@@ -12,16 +12,13 @@ typealias Editor = UITextView
 
 @main
 struct EditorTests: App {
-    @State private var source = ""
+    @State private var document = CalciumDocument(text: "")
 
     var body: some Scene {
         WindowGroup {
-            #if os(macOS)
-            EditorView(text: $source, fileURL: nil).task { await run() }
-            #else
-            EditorViewIOS(text: $source, fileURL: nil, documentUndoManager: nil)
-                .task { await run() }
-            #endif
+            // The app's own window over its own document. Text held in SwiftUI
+            // state instead comes back a frame late, over what was typed since.
+            ContentView(document: document).task { await run() }
         }
     }
 
@@ -36,7 +33,7 @@ struct EditorTests: App {
     func run() async {
         func wait() async { try? await Task.sleep(for: .milliseconds(350)) }
         Task {
-            try? await Task.sleep(for: .seconds(45))
+            try? await Task.sleep(for: .seconds(75))
             exit(1)
         }
         await wait()
@@ -76,10 +73,11 @@ struct EditorTests: App {
         }
         func check(_ label: String, _ expected: String, _ range: NSRange? = nil) async {
             await wait()
-            guard value() == expected, source == expected,
+            guard value() == expected, document.text == expected,
                   range == nil || selection() == range else {
                 print("FAIL", label, "expected", expected.debugDescription,
-                      "got", value().debugDescription, source.debugDescription, selection())
+                      "got", value().debugDescription, document.text.debugDescription,
+                      selection())
                 exit(1)
             }
             print("PASS", label)
@@ -87,6 +85,12 @@ struct EditorTests: App {
         }
         let answer = "    2+2=> 4"
         let line = answer + "\n"
+        #if os(macOS)
+        let (unpasted, untyped) = (line, "    5=")
+        #else
+        // UIKit undoes what is typed in one place together.
+        let (unpasted, untyped) = (answer, "Hello")
+        #endif
         let tail = "🧮\n    30=> 30\n    42=> 42"
         let grown = "    123+2=> 125\n" + tail
         let caret = NSRange(location: 9, length: 0)
@@ -109,7 +113,7 @@ struct EditorTests: App {
         edit { type("🧮\n    30=>\n    42=>") }
         await check("paste", line + tail)
         undo.undo()
-        await check("unpaste", line)
+        await check("unpaste", unpasted)
         undo.redo()
         await check("repaste", line + tail)
         select(NSRange(location: 4, length: 1))
@@ -117,7 +121,7 @@ struct EditorTests: App {
         await check("grow", grown)
         undo.undo()
         undo.undo()
-        await check("double undo", line)
+        await check("double undo", unpasted)
         undo.redo()
         undo.redo()
         await check("double redo", grown)
@@ -141,7 +145,7 @@ struct EditorTests: App {
         edit { type(">") }
         await check("arrow", "    5=> 5")
         undo.undo()
-        await check("undo typing", "    5=")
+        await check("undo typing", untyped)
         undo.redo()
         await check("redo typing", "    5=> 5")
         select(NSRange(location: 0, length: value().utf16.count))
@@ -164,6 +168,69 @@ struct EditorTests: App {
         await check("evaluate after redo", answer)
         undo.undo()
         await check("undo delayed answer", "- item\n- ")
+
+        // Each key its own event, as when typed: AppKit closes an undo group
+        // at the end of one, and not between two calls to `insertText`.
+        func key(_ s: String) async {
+            #if os(macOS)
+            NSApp.postEvent(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: view.window!.windowNumber, context: nil, characters: s,
+                charactersIgnoringModifiers: s, isARepeat: false, keyCode: 0)!, atStart: false)
+            #else
+            type(s)
+            #endif
+            try? await Task.sleep(for: .milliseconds(40))
+        }
+        func start(_ text: String, at caret: Int) async {
+            coordinator.session.evalCost = 0
+            select(NSRange(location: 0, length: value().utf16.count))
+            edit { type(text) }
+            await wait()
+            undo.removeAllActions()
+            select(NSRange(location: caret, length: 0))
+            #if os(macOS)
+            undo.groupsByEvent = true
+            #endif
+            await wait()
+        }
+        await start("    x = 1\n    x+0=>\nend", at: 22)
+        await check("answered", "    x = 1\n    x+0=> 1\nend")
+        for c in ["a", "b", "c"] { await key(c) }
+        await check("run typed", "    x = 1\n    x+0=> 1\nabcend")
+        undo.undo()
+        await check("run undone at once", "    x = 1\n    x+0=> 1\nend")
+        precondition(!undo.canUndo)
+        undo.redo()
+        await check("run redone at once", "    x = 1\n    x+0=> 1\nabcend")
+
+        // Two edits land before their answers do, which then arrive between
+        // each undo and redo as well.
+        let states = ["1\n    x+0=> 1\n    x*2=> 2", "19\n    x+0=> 19\n    x*2=> 38",
+                      "199\n    x+0=> 199\n    x*2=> 398"]
+            .map { "    x = " + $0 }
+        for late in [false, true] {
+            await start(states[0], at: 9)
+            for _ in 0..<2 {
+                coordinator.session.evalCost = late ? 1 : 0
+                #if os(macOS)
+                view.breakUndoCoalescing()
+                #endif
+                select(NSRange(location: value().components(separatedBy: "\n")[0].utf16.count, length: 0))
+                await key("9")
+            }
+            await check("late \(late), typed", states[2])
+            var undone = 0
+            while undo.canUndo { undo.undo(); undone += 1; await wait() }
+            await check("late \(late), all undone", states[0])
+            for _ in 0..<undone {
+                coordinator.session.evalCost = late ? 1 : 0
+                undo.redo()
+                await wait()
+            }
+            await check("late \(late), all redone", states[2])
+        }
         print("Native editor checks passed")
         exit(0)
     }

@@ -9,7 +9,17 @@ private final class EditingTextView: UITextView {
     override func insertText(_ text: String) {
         if text == "\n", delegate?.textView?(self, shouldChangeTextIn: selectedRange,
                                              replacementText: text) == false { return }
+        willEdit()
         super.insertText(text)
+    }
+
+    override func replace(_ range: UITextRange, withText text: String) {
+        willEdit()
+        super.replace(range, withText: text)
+    }
+
+    private func willEdit() {
+        (delegate as? EditorViewIOS.Coordinator)?.history.willEdit(undoManager)
     }
 
     override func deleteBackward() {
@@ -19,6 +29,7 @@ private final class EditingTextView: UITextView {
         }
         guard delegate?.textView?(self, shouldChangeTextIn: range,
                                   replacementText: "") != false else { return }
+        willEdit()
         super.deleteBackward()
     }
 }
@@ -69,6 +80,7 @@ struct EditorViewIOS: UIViewRepresentable {
         textView.addGestureRecognizer(tap)
 
         textView.delegate = context.coordinator
+        context.coordinator.keepHistory(of: textView)
         textView.text = text
         context.coordinator.fileURL = fileURL
         context.coordinator.documentUndoManager = documentUndoManager
@@ -272,11 +284,7 @@ struct EditorViewIOS: UIViewRepresentable {
             // Answers land on the keystroke itself, with the same three
             // fallbacks to the pause as the Mac: marked text, an undo or
             // redo replay, and a document that last measured too slow.
-            let undoBusy = history.begin(textView.undoManager) { [weak self, weak textView] edits in
-                guard let self, let textView else { return }
-                self.applyEdits(edits, to: textView)
-                self.parent.text = textView.text
-            }
+            let undoBusy = textView.undoManager.map { $0.isUndoing || $0.isRedoing } ?? false
             if !undoBusy, textView.markedTextRange == nil, session.canEvaluateInline {
                 refreshAnswers(in: textView)
                 updateCompletions(in: textView)
@@ -301,6 +309,32 @@ struct EditorViewIOS: UIViewRepresentable {
             _ textView: UITextView,
             shouldChangeTextIn range: NSRange,
             replacementText text: String
+        ) -> Bool {
+            guard leavesToUIKit(textView, range: range, replacement: text) else { return false }
+            // Asked before the text view registers the edit for undo.
+            history.willEdit(textView.undoManager)
+            return true
+        }
+
+        /// Ties the answer history to its text view.
+        func keepHistory(of textView: UITextView) {
+            history.apply = { [weak self, weak textView] edits in
+                guard let self, let textView else { return }
+                applyEdits(edits, to: textView)
+                parent.text = textView.text
+            }
+            history.settled = { [weak self, weak textView] in
+                guard let self, let textView else { return }
+                if session.canEvaluateInline, textView.markedTextRange == nil {
+                    refreshAnswers(in: textView)
+                } else {
+                    scheduleRefresh(of: textView)
+                }
+            }
+        }
+
+        private func leavesToUIKit(
+            _ textView: UITextView, range: NSRange, replacement text: String
         ) -> Bool {
             guard !isSplicing, textView.undoManager?.isUndoing != true,
                   textView.undoManager?.isRedoing != true, textView.markedTextRange == nil
