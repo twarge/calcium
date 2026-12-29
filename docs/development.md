@@ -28,14 +28,14 @@ tests/golden.rs         runs the corpus as a regression test
 
 ## Running the tests
 
-The four corpus files contain 393 expected answers.
+The four corpus files contain 400 expected answers.
 
 | Document | Expectations |
 |---|---|
 | `corpus/tour.calcium` | 74 — a readable introduction to the language |
 | `corpus/reference.calcium` | 233 — systematic, one section per feature |
 | `corpus/worked.calcium` | 33 — realistic documents end to end |
-| `corpus/uncertainty.calcium` | 53 — intervals, `±` error propagation, one-sided and two-sided, `@sigfigs` |
+| `corpus/uncertainty.calcium` | 60 — intervals, `±` error propagation, one-sided and two-sided, `@sigfigs` |
 
 ```bash
 cargo install calcium-cli                             # the `calcium` binary

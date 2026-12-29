@@ -109,14 +109,11 @@ impl Env {
         }
 
         // While collecting uncertainty the value carries marker symbols. A
-        // quotient whose only symbols are markers is a clean number for
-        // every draw of those variables, so it converts like one.
-        if ctx.pm.is_some() && quotient.as_num().is_none() {
-            let vars = quotient.free_vars();
-            if !vars.is_empty() && vars.iter().all(|v| is_marker(v)) {
-                let unit = display_unit(self, ctx);
-                return simplify(&Expr::mul(vec![quotient.clone(), unit]));
-            }
+        // quotient that is a number for every draw of those variables
+        // converts like one.
+        if let Some(number) = self.number_over_markers(&quotient, ctx) {
+            let unit = display_unit(self, ctx);
+            return simplify(&Expr::mul(vec![number, unit]));
         }
 
         // A dimensionless value converted to a unit just takes that unit. The
@@ -144,7 +141,15 @@ impl Env {
         }
 
         // Not convertible — report what is left over, which is more useful
-        // than a bare "error".
+        // than a bare "error". A marker is no name of the author's: its
+        // centre is said for it.
+        let expanded_value = match &ctx.pm {
+            Some(pm) => {
+                let centres = pm.borrow().centres(&expanded_value.free_vars());
+                self.eval_with(&expanded_value, centres)
+            }
+            None => expanded_value,
+        };
         Expr::Error(format!(
             "cannot convert {} to {}",
             render(&expanded_value),
@@ -169,17 +174,31 @@ impl Env {
         let from = self.temperature_scale_of(value, 0)?;
         let (from_size, from_zero) = affine_unit(&from)?;
 
-        // The reading is then whatever the value measures in those degrees.
-        let reading = simplify(&self.eval_in(&Expr::div(value.clone(), Expr::var(&from)), ctx));
-        let reading = reading.as_num()?;
+        // The reading is then whatever the value measures in those degrees:
+        // a number, or one over markers while uncertainty is collected.
+        let reading = Expr::div(value.clone(), Expr::var(&from));
+        let mut reading_ctx = Ctx {
+            locals: ctx.locals.clone(),
+            active: ctx.active.clone(),
+            expand_units: ctx.expand_units || ctx.pm.is_some(),
+            in_prelude: ctx.in_prelude,
+            depth: ctx.depth,
+            calls: ctx.calls,
+            pm: ctx.pm.clone(),
+        };
+        let mut reading = simplify(&self.eval_in(&reading, &mut reading_ctx));
+        if reading.as_num().is_none() {
+            reading = self.number_over_markers(&reading, ctx)?;
+        }
 
         // To kelvin, then back out into the target scale.
-        let kelvin = reading.mul(&from_size).add(&from_zero);
-        let converted = kelvin.sub(&to_zero).div(&to_size);
-        Some(simplify(&Expr::mul(vec![
-            Expr::Num(converted, Radix::Dec),
-            Expr::var(target),
-        ])))
+        let scale = from_size.div(&to_size);
+        let shift = from_zero.sub(&to_zero).div(&to_size);
+        let converted = simplify(&Expr::add(vec![
+            Expr::mul(vec![reading, Expr::Num(scale, Radix::Dec)]),
+            Expr::Num(shift, Radix::Dec),
+        ]));
+        Some(simplify(&Expr::mul(vec![converted, Expr::var(target)])))
     }
 
     /// The temperature scale an expression is written in, looking through names
@@ -199,6 +218,7 @@ impl Env {
             Expr::Mul(items) | Expr::Add(items) => items
                 .iter()
                 .find_map(|item| self.temperature_scale_of(item, depth + 1)),
+            Expr::PlusMinus(value, _) => self.temperature_scale_of(value, depth + 1),
             _ => None,
         }
     }

@@ -31,7 +31,7 @@ pub(crate) use context::{DEPTH_ERROR, FUEL_ERROR, fuel_is_dry, spend_fuel};
 use context::{MAX_CALLS, MAX_DEPTH};
 pub(crate) use uncertainty::is_bare;
 pub use uncertainty::{PmSource, PmState};
-use uncertainty::{is_marker, marker_name, own_entry, strip_sig};
+use uncertainty::{Stands, marker_name, own_entry, strip_sig};
 
 use crate::builtins;
 use crate::format::{render, render_with};
@@ -176,6 +176,7 @@ impl Env {
                     PmSource {
                         centre: Expr::Num(value.clone(), Radix::Dec),
                         sigma: Expr::Num(sigma, Radix::Dec),
+                        stands: Stands::Whole,
                         implied: true,
                     },
                 );

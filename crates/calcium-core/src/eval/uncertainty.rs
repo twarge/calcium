@@ -17,13 +17,37 @@ pub struct PmSource {
     /// How far out it may be: one size, or the row of two that
     /// `±[+over, -under]` is.
     pub sigma: Expr,
+    /// How the marker stands for it.
+    pub(super) stands: Stands,
     /// Implied by a literal's significant figures rather than written `±`.
     /// A result whose uncertainty is entirely implied displays as a plain
     /// number rounded to its significant digits, not as `a ± b`.
     pub implied: bool,
 }
 
+/// How a marker stands for a measurement. A marker is a number, so the unit
+/// is beside it, where a conversion can cancel it.
+#[derive(Clone, Debug)]
+pub(super) enum Stands {
+    /// For all of it: a number, or something a unit cannot be taken from.
+    Whole,
+    /// Times this unit, which both parts are written in: `20 mm ± 0.1 mm`.
+    Of(Expr),
+    /// Times this unit and beside the value, for how far that is off. The
+    /// value is in units of its own: `1 inch ± 0.1 mm`.
+    Off(Expr),
+}
+
 impl PmState {
+    /// The centres of those of `names` that are markers.
+    pub(super) fn centres(&self, names: &[String]) -> HashMap<String, Expr> {
+        let centre = |name: &String| {
+            let index: usize = name.strip_prefix('±')?.parse().ok()?;
+            Some((name.clone(), self.table.get(index)?.centre.clone()))
+        };
+        names.iter().filter_map(centre).collect()
+    }
+
     /// Registers one occurrence, or finds the marker it already has.
     pub(super) fn intern(&mut self, key: (String, Expr), source: PmSource) -> usize {
         match self.keys.get(&key) {
@@ -319,16 +343,119 @@ impl Env {
             // one random variable.
             let owner = ctx.active.last().cloned().unwrap_or_default();
             let key = (owner, expr.clone());
-            let index = pm.borrow_mut().intern(
-                key,
-                PmSource {
-                    centre: value,
-                    sigma,
-                    implied: false,
-                },
-            );
-            return Expr::var(marker_name(index));
+            // Of one form whether a conversion expands its units or not, so
+            // that a marker met in both is the same number.
+            let source = if ctx.expand_units {
+                let mut plain = Ctx {
+                    locals: ctx.locals.clone(),
+                    active: ctx.active.clone(),
+                    in_prelude: ctx.in_prelude,
+                    depth: ctx.depth,
+                    calls: ctx.calls,
+                    ..Ctx::default()
+                };
+                match self.eval_in(expr, &mut plain) {
+                    Expr::PlusMinus(value, sigma) => self.pm_source(*value, *sigma),
+                    other => return other,
+                }
+            } else {
+                self.pm_source(value.clone(), sigma)
+            };
+            let index = pm.borrow_mut().intern(key, source);
+            let marker = Expr::var(marker_name(index));
+            let stands = pm.borrow().table[index].stands.clone();
+            return match stands {
+                Stands::Whole => marker,
+                Stands::Of(unit) => {
+                    let unit = self.eval_in(&unit, ctx);
+                    simplify(&Expr::mul(vec![marker, unit]))
+                }
+                Stands::Off(unit) => {
+                    let unit = self.eval_in(&unit, ctx);
+                    simplify(&Expr::add(vec![value, Expr::mul(vec![marker, unit])]))
+                }
+            };
         }
         Expr::PlusMinus(Box::new(value), Box::new(sigma))
+    }
+
+    /// What `quotient`, a value over a unit with both in base units, is as a
+    /// number over markers. None where it is none, as a length over a mass.
+    ///
+    /// The units need not cancel as written, as under the root of
+    /// `sqrt(a^2 + b^2)`. Where they do cancel with every marker at its
+    /// centre, the quotient is the same in any units, so also with each base
+    /// unit as 1.
+    pub(super) fn number_over_markers(&self, quotient: &Expr, ctx: &Ctx) -> Option<Expr> {
+        let pm = ctx.pm.as_ref()?;
+        let names = quotient.free_vars();
+        let centres = pm.borrow().centres(&names);
+        if centres.is_empty() || !centres.values().all(is_bare) {
+            return None;
+        }
+        let units: Vec<String> = names.into_iter().filter(|name| !is_marker(name)).collect();
+        if units.is_empty() {
+            return Some(quotient.clone());
+        }
+        if !is_bare(&self.eval_with(quotient, centres)) {
+            return None;
+        }
+        let ones = units.into_iter().map(|unit| (unit, Expr::num(1)));
+        Some(self.eval_with(quotient, ones.collect()))
+    }
+
+    /// `expr`, in base units, with each of `locals` for its name.
+    pub(super) fn eval_with(&self, expr: &Expr, locals: HashMap<String, Expr>) -> Expr {
+        let mut ctx = Ctx {
+            locals,
+            expand_units: true,
+            ..Ctx::default()
+        };
+        simplify(&self.eval_in(expr, &mut ctx))
+    }
+
+    /// What a marker stands for, for a value and its sigma as written.
+    fn pm_source(&self, centre: Expr, sigma: Expr) -> PmSource {
+        let source = |centre, sigma, stands| PmSource {
+            centre,
+            sigma,
+            stands,
+            implied: false,
+        };
+        let sides = match uncertainty_sides(&sigma) {
+            Some(Ok((over, under))) => vec![over, under],
+            Some(Err(_)) => return source(centre, sigma, Stands::Whole),
+            None => vec![sigma.clone()],
+        };
+        let (number, own) = split_coefficient(&centre);
+        let unit = sides
+            .iter()
+            .map(split_coefficient)
+            .find(|(size, _)| !size.is_zero())
+            .map_or_else(|| own.clone(), |(_, unit)| unit);
+        if unit.is_one() {
+            return source(centre, sigma, Stands::Whole);
+        }
+        let measured = |part: &Expr| -> Option<Expr> {
+            let (number, own) = split_coefficient(part);
+            if own == unit || number.is_zero() {
+                return Some(Expr::Num(number, Radix::Dec));
+            }
+            let number = self.eval_expanded(&Expr::div(part.clone(), unit.clone()));
+            number.as_num().is_some().then_some(number)
+        };
+        let sides: Option<Vec<Expr>> = sides.iter().map(measured).collect();
+        let size = match sides.as_deref() {
+            Some([size]) => size.clone(),
+            Some([over, under]) => uncertainty_of(over.clone(), under.clone()),
+            _ => return source(centre, sigma, Stands::Whole),
+        };
+        if own == unit || number.is_zero() {
+            source(Expr::Num(number, Radix::Dec), size, Stands::Of(unit))
+        } else if measured(&centre).is_some() {
+            source(Expr::num(0), size, Stands::Off(unit))
+        } else {
+            source(centre, sigma, Stands::Whole)
+        }
     }
 }

@@ -16,7 +16,7 @@ const FLOORS: &[(&str, f64, usize)] = &[
     ("corpus/tour.calcium", 100.0, 74),
     ("corpus/reference.calcium", 100.0, 233),
     ("corpus/worked.calcium", 100.0, 33),
-    ("corpus/uncertainty.calcium", 100.0, 53),
+    ("corpus/uncertainty.calcium", 100.0, 60),
 ];
 
 fn corpus_path(name: &str) -> std::path::PathBuf {

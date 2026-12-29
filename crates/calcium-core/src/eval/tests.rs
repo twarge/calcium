@@ -119,6 +119,38 @@ fn uncertainty_carries_units_and_conversions() {
 }
 
 #[test]
+fn an_uncertainty_converts_however_its_units_are_written() {
+    let (env, _) = run(&[
+        "rod = 20 mm ± 0.1 mm",
+        "slot = 1 inch ± 0.1 mm",
+        "bush = 20 mm ±[+0.1 mm, -50 um]",
+        "worn(x) = x ± 0.1 mm",
+        "a = 3 ± 0.1 m",
+        "b = 6 ± 0.1 m",
+        "warm = 20 degC ± 0.5 degC",
+    ]);
+    let u = |src: &str| render(&env.eval_uncertain(&parse_expr(src)).unwrap());
+    // It reads as it is written, and converts with its error.
+    assert_eq!(u("slot + rod"), "(inch + 20 mm) ± 0.1414 mm");
+    assert_eq!(u("(slot + rod) in mm"), "(45.4 ± 0.14) mm");
+    assert_eq!(u("bush in um"), "(20,000 ±[+100, -50]) um");
+    assert_eq!(u("0 mm ± 0.1 mm in um"), "(0 ± 100) um");
+    // One measurement inside a conversion and out of it.
+    assert_eq!(u("(rod in mm) - rod"), "0");
+    assert_eq!(u("worn(20 mm) + (worn(20 mm) in mm)"), "(40 ± 0.2) mm");
+    // The units need not cancel as the formula is written.
+    assert_eq!(u("slot^2 in mm^2"), "(645.2 ± 5.1) mm^2");
+    assert_eq!(u("1/(1/a + 1/b) in cm"), "(200 ± 4.6) cm");
+    assert_eq!(u("(warm + 30 degC)/2 in K"), "(298.15 ± 0.25) K");
+    // What is no such quantity is told of by its value.
+    assert_eq!(u("rod in kg"), "error: cannot convert 0.02 m to kg");
+    assert_eq!(
+        u("a^2 + b in cm"),
+        "error: cannot convert 6 m + 9 m^2 to 0.01 m"
+    );
+}
+
+#[test]
 fn plus_minus_binds_tighter_than_multiplication_and_powers() {
     let env = env();
     let u = |src: &str| render(&env.eval_uncertain(&parse_expr(src)).unwrap());

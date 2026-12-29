@@ -98,6 +98,24 @@ Uncertainties ride along with units, through arithmetic and conversions.
     length * width       => (50 ± 1.4) m^2
     2*(length + width)   => (30 ± 0.45) m
 
+The value and its error may each have a unit, the same one or another. The
+error of the diagonal below is sqrt((0.2*10)^2 + (0.1*5)^2)/11.18 m.
+
+    rod  = 20 mm ± 0.1 mm
+    slot = 1 inch ± 0.1 mm
+
+    rod in um                       => (20,000 ± 100) um
+    rod^2 in cm^2                   => (4 ± 0.04) cm^2
+    slot in mm                      => (25.4 ± 0.1) mm
+    slot - rod in mm                => (5.4 ± 0.14) mm
+    sqrt(length^2 + width^2) in cm  => (1,118 ± 18) cm
+
+A temperature is converted from the zero of its scale, and its error by the
+size of a degree.
+
+    20 ± 0.5 degC in K        => (293.15 ± 0.5) K
+    25 degC ± 1 degC in degF  => (77 ± 1.8) degF
+
 The displayed uncertainty is cut to two significant figures and the centre
 is rounded to match, which is why `70 ± 4.5177` above reads `70 ± 4.5`.
 

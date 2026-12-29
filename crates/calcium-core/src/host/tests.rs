@@ -50,7 +50,7 @@ fn a_calculation_carries_what_its_values_may_be_out_by() {
     let mut workspace = Workspace::new(&[]);
     workspace
         .read(
-            "wall = 5 ± 0.1 mm\nbore = 0.25 ±[+0.001, -0.0] in\ngap = 2 mm\n",
+            "wall = 5 ± 0.1 mm\nbore = 0.25 ±[+0.001, -0.0] in\ngap = 2 mm\nrod = 254 mm ± 1 mm\n",
             None,
         )
         .unwrap();
@@ -63,6 +63,7 @@ fn a_calculation_carries_what_its_values_may_be_out_by() {
         ("wall - wall", "mm"),
         ("3 ±[+0.5, -0.25]", ""),
         ("3 ±[+0.5, +0.25]", ""),
+        ("rod in inch", "mm"),
     ];
     let said = workspace.calculations(0, &asks);
     let near = |place: usize, value: f64, uncertainty: Option<(f64, f64)>| {
@@ -91,6 +92,11 @@ fn a_calculation_carries_what_its_values_may_be_out_by() {
     near(4, 2.0, None);
     near(5, 0.0, None);
     near(6, 3.0, Some((0.5, 0.25)));
+    near(8, 254.0, Some((1.0, 1.0)));
+    assert_eq!(
+        workspace.written_out(0, "rod in inch"),
+        Ok("(10 ± 0.039) inch".into())
+    );
     assert!(
         said[7]
             .value

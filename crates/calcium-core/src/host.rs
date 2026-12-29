@@ -356,7 +356,7 @@ impl Workspace {
         {
             let value = match scope.table(name) {
                 Some(rows) => table::summary(rows.len()),
-                None => shown(&scope.value_of(name), &scope.env),
+                None => shown(&scope.value(&Expr::var(name)), &scope.env),
             };
             report.inherited.push(Inherited {
                 name: name.clone(),
@@ -370,7 +370,7 @@ impl Workspace {
                     scope.wrong_cell(rows, &self.prelude),
                 ),
                 None => {
-                    let answer = scope.value_of(name);
+                    let answer = scope.value(&Expr::var(name));
                     (
                         shown(&answer, &scope.env),
                         scope.leftover(&answer, &self.prelude),
@@ -444,7 +444,7 @@ impl Workspace {
                         .filter(|used| scope.known.contains(used))
                         .collect();
                     let supplied = scope.reaches(&expr, |name| scope.supplied.contains(name));
-                    let value = match scope.leftover(&scope.env.eval(&expr), &self.prelude) {
+                    let value = match scope.leftover(&scope.value(&expr), &self.prelude) {
                         Some(why) => Err(why),
                         None => {
                             numbered.push((line, expr, unit.to_string()));
@@ -480,7 +480,7 @@ impl Workspace {
         let (line, expr) = expression(text)?;
         if let Some(why) = scope
             .reaches_missing(&expr)
-            .or_else(|| scope.leftover(&scope.env.eval(&expr), &self.prelude))
+            .or_else(|| scope.leftover(&scope.value(&expr), &self.prelude))
         {
             return Err(why);
         }
@@ -596,11 +596,11 @@ impl Workspace {
 }
 
 impl Scope {
-    /// What a name comes to here.
-    fn value_of(&self, name: &str) -> Expr {
+    /// What a calculation comes to here, with what it may be out by.
+    fn value(&self, expr: &Expr) -> Expr {
         self.env
-            .eval_uncertain(&Expr::var(name))
-            .unwrap_or_else(|| self.env.eval(&Expr::var(name)))
+            .eval_uncertain(expr)
+            .unwrap_or_else(|| self.env.eval(expr))
     }
 
     /// The rows of a name that is a table.
@@ -621,7 +621,7 @@ impl Scope {
         });
         cells
             .filter(|(_, cell)| !is_plain(cell, prelude) && !matches!(cell, Expr::Str(_)))
-            .find_map(|(_, cell)| self.leftover(&self.env.eval(cell), prelude))
+            .find_map(|(_, cell)| self.leftover(&self.value(cell), prelude))
     }
 
     /// The first name `expr` reaches, itself or through the values it is
