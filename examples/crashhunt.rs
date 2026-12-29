@@ -167,7 +167,10 @@ fn drive(flags: Flags) {
         failures.len()
     );
     for (signature, (count, repro)) in &failures {
-        println!("  {count:5}×  {signature}\n         repro: {}", repro.display());
+        println!(
+            "  {count:5}×  {signature}\n         repro: {}",
+            repro.display()
+        );
     }
 }
 
@@ -235,7 +238,11 @@ fn execute(exe: &Path, input: &Path, timeout: Duration, out: &Path) -> Option<(K
                     }
                 })
                 .unwrap_or_else(|| "(no panic message)".into());
-            let kind = if status.code() == Some(101) { Kind::Panic } else { Kind::Signal };
+            let kind = if status.code() == Some(101) {
+                Kind::Panic
+            } else {
+                Kind::Signal
+            };
             Some((kind, format!("{signature} [{status}]")))
         }
     }
@@ -264,7 +271,11 @@ fn adversarial_inputs() -> Vec<String> {
     for depth in [64usize, 256, 1024, 4096, 16384, 65536] {
         inputs.push(format!("{}1{}", "(".repeat(depth), ")".repeat(depth)));
         inputs.push(format!("{}1", "-".repeat(depth)));
-        inputs.push(format!("{}1{}", "sqrt(".repeat(depth / 4), ")".repeat(depth / 4)));
+        inputs.push(format!(
+            "{}1{}",
+            "sqrt(".repeat(depth / 4),
+            ")".repeat(depth / 4)
+        ));
         inputs.push("(".repeat(depth)); // unbalanced
     }
     inputs.push("x = ".to_string() + &"1 + ".repeat(20000) + "1");
@@ -300,9 +311,47 @@ fn adversarial_inputs() -> Vec<String> {
 /// engine's API requires.
 fn mutate(seeds: &[String], rng: &mut Rng) -> String {
     const DICT: &[&str] = &[
-        "±", "=>", "=", "(", ")", "^", "/", "*", "-", "+", "!", "%", "$", "`", "#", "_",
-        "solve", "sqrt", "pi", "i", "e", "@sigfigs", "1e999", "0", "9999999999999999999",
-        "ft", "m", "s", "kg", "²", "µ", "→", "\n", "\t", " ", "\"", "'", "[", "]", "{", "}",
+        "±",
+        "=>",
+        "=",
+        "(",
+        ")",
+        "^",
+        "/",
+        "*",
+        "-",
+        "+",
+        "!",
+        "%",
+        "$",
+        "`",
+        "#",
+        "_",
+        "solve",
+        "sqrt",
+        "pi",
+        "i",
+        "e",
+        "@sigfigs",
+        "1e999",
+        "0",
+        "9999999999999999999",
+        "ft",
+        "m",
+        "s",
+        "kg",
+        "²",
+        "µ",
+        "→",
+        "\n",
+        "\t",
+        " ",
+        "\"",
+        "'",
+        "[",
+        "]",
+        "{",
+        "}",
     ];
     let seed = &seeds[rng.below(seeds.len() as u64) as usize];
     let mut bytes = seed.as_bytes().to_vec();

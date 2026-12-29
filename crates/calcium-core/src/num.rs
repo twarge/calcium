@@ -170,15 +170,9 @@ impl Num {
 
     /// Division. `x/0` is `Infinity` rather than an error, so this cannot fail.
     pub fn div(&self, other: &Num) -> Num {
-        // `∞ / ∞` answers 1. Not defensible as mathematics, but it keeps a
-        // document with a stray infinity in it usable rather than poisoning
-        // everything downstream with NaN.
-        if self.is_infinite() && other.is_infinite() {
-            return if self.is_negative() == other.is_negative() {
-                Num::one()
-            } else {
-                Num::from_i64(-1)
-            };
+        // Undefined quotients propagate like other non-finite arithmetic.
+        if self.is_nan() || (self.is_infinite() && other.is_infinite()) {
+            return Num::Flt(f64::NAN);
         }
         if other.is_zero() {
             if self.is_zero() {
@@ -212,11 +206,7 @@ impl Num {
             let bits = base.numer().bits().max(base.denom().bits());
             if e.unsigned_abs() <= 4096 && bits.saturating_mul(e.unsigned_abs()) <= MAX_POWER_BITS {
                 let magnitude = num_traits::pow::pow(base.clone(), e.unsigned_abs() as usize);
-                return Num::Rat(if e < 0 {
-                    magnitude.recip()
-                } else {
-                    magnitude
-                });
+                return Num::Rat(if e < 0 { magnitude.recip() } else { magnitude });
             }
         }
         // A rational raised to a rational can still land back on a rational
@@ -267,20 +257,7 @@ impl Num {
     pub fn round(&self) -> Num {
         match self {
             Num::Rat(r) => Num::Rat(round_half_even(r)),
-            Num::Flt(f) => {
-                let lo = f.floor();
-                let frac = f - lo;
-                let v = if frac > 0.5 {
-                    lo + 1.0
-                } else if frac < 0.5 {
-                    lo
-                } else if (lo / 2.0).fract() == 0.0 {
-                    lo
-                } else {
-                    lo + 1.0
-                };
-                Num::from_f64(v)
-            }
+            Num::Flt(f) => Num::from_f64(f.round_ties_even()),
         }
     }
 
@@ -306,12 +283,31 @@ impl Num {
     }
 }
 
-/// Numeric equality, so `Rat(1)` and `Flt(1.0)` compare equal. Deliberately
-/// *not* structural: exactness is an implementation detail, not part of a
-/// value's identity.
+/// Structural equality for expression keys. Compare mixed values exactly so
+/// a rounded float cannot equate two different rationals. Numeric language
+/// comparisons use cmp_num, where NaN remains unordered.
 impl PartialEq for Num {
     fn eq(&self, other: &Num) -> bool {
-        self.eq_num(other)
+        match (self, other) {
+            (Num::Rat(a), Num::Rat(b)) => a == b,
+            (Num::Flt(a), Num::Flt(b)) => a == b || (a.is_nan() && b.is_nan()),
+            (Num::Rat(r), Num::Flt(f)) | (Num::Flt(f), Num::Rat(r)) => {
+                BigRational::from_float(*f).as_ref() == Some(r)
+            }
+        }
+    }
+}
+
+impl Eq for Num {}
+
+impl std::hash::Hash for Num {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        match self {
+            Num::Rat(r) => r.hash(state),
+            Num::Flt(f) if f.is_finite() => BigRational::from_float(*f).unwrap().hash(state),
+            Num::Flt(f) if f.is_nan() => f64::NAN.to_bits().hash(state),
+            Num::Flt(f) => f.to_bits().hash(state),
+        }
     }
 }
 
@@ -320,12 +316,11 @@ fn exact_scientific(r: &BigRational) -> (i64, Num) {
     let digits = |n: &BigInt| n.abs().to_string().len() as i64;
     let ten = BigInt::from(10);
     let scaled = |exp: i64| -> BigRational {
-        let power = BigRational::from_integer(num_traits::pow::pow(ten.clone(), exp.unsigned_abs() as usize));
-        if exp >= 0 {
-            r / power
-        } else {
-            r * power
-        }
+        let power = BigRational::from_integer(num_traits::pow::pow(
+            ten.clone(),
+            exp.unsigned_abs() as usize,
+        ));
+        if exp >= 0 { r / power } else { r * power }
     };
     // Within one of the truth; the comparison below settles it.
     let mut exp = digits(r.numer()) - digits(r.denom());
@@ -439,7 +434,7 @@ impl Num {
         match self {
             Num::Flt(f) if f.is_nan() => return "NaN".to_string(),
             Num::Flt(f) if f.is_infinite() => {
-                return if *f < 0.0 { "-Infinity" } else { "Infinity" }.to_string()
+                return if *f < 0.0 { "-Infinity" } else { "Infinity" }.to_string();
             }
             _ => {}
         }

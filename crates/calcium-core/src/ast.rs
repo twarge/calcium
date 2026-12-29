@@ -6,10 +6,12 @@
 //! simplifier needs to collect like terms. The formatter reconstructs `-`
 //! and `/` on the way out.
 
+mod visit;
+
 use crate::lexer::Radix;
 use crate::num::Num;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Expr {
     Num(Num, Radix),
     Str(String),
@@ -68,7 +70,7 @@ pub enum Expr {
     Error(String),
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Arg {
     /// `f(y=5)` passes `y` by name rather than position.
     pub name: Option<String>,
@@ -87,7 +89,7 @@ impl Arg {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum CmpOp {
     Lt,
     Gt,
@@ -97,13 +99,13 @@ pub enum CmpOp {
     Ne,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LogicOp {
     And,
     Or,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BitOp {
     And,
     Or,
@@ -151,23 +153,6 @@ impl Expr {
         }
     }
 
-    pub fn neg(e: Expr) -> Expr {
-        // Fold the sign into a literal so `a^-3` stays a simple exponent
-        // rather than becoming `a^(-1*3)`.
-        if let Expr::Num(value, radix) = &e {
-            return Expr::Num(value.neg(), *radix);
-        }
-        Expr::mul(vec![Expr::num(-1), e])
-    }
-
-    pub fn sub(a: Expr, b: Expr) -> Expr {
-        Expr::add(vec![a, Expr::neg(b)])
-    }
-
-    pub fn div(a: Expr, b: Expr) -> Expr {
-        Expr::mul(vec![a, Expr::Pow(Box::new(b), Box::new(Expr::num(-1)))])
-    }
-
     pub fn as_num(&self) -> Option<&Num> {
         match self {
             Expr::Num(n, _) => Some(n),
@@ -200,65 +185,17 @@ impl Expr {
         };
         match self {
             Expr::Var(name) => note(name, found),
-            Expr::Num(..) | Expr::Str(_) | Expr::Bool(_) | Expr::AiQuery | Expr::Error(_) => {}
-            Expr::Add(items) | Expr::Mul(items) => {
-                for item in items {
-                    item.collect_vars(found, bound);
-                }
-            }
-            Expr::Matrix(rows) => {
-                for row in rows {
-                    for cell in row {
-                        cell.collect_vars(found, bound);
-                    }
-                }
-            }
-            Expr::Dict(entries) => {
-                for (_, value) in entries {
-                    value.collect_vars(found, bound);
-                }
-            }
-            Expr::Call(name, args) => {
-                note(name, found);
-                for arg in args {
-                    arg.value.collect_vars(found, bound);
-                }
-            }
-            Expr::Index(base, indices) => {
-                base.collect_vars(found, bound);
-                for index in indices {
-                    index.collect_vars(found, bound);
-                }
-            }
-            Expr::Pow(a, b)
-            | Expr::Range(a, b)
-            | Expr::PlusMinus(a, b)
-            | Expr::Cmp(_, a, b)
-            | Expr::Logic(_, a, b)
-            | Expr::Bit(_, a, b)
-            | Expr::Mod(a, b)
-            | Expr::Convert(a, b)
-            | Expr::Relation(a, b) => {
-                a.collect_vars(found, bound);
-                b.collect_vars(found, bound);
-            }
-            Expr::Abs(a) | Expr::Not(a) | Expr::Transpose(a) => a.collect_vars(found, bound),
-            Expr::Norm(a, p) => {
-                a.collect_vars(found, bound);
-                if let Some(p) = p {
-                    p.collect_vars(found, bound);
-                }
-            }
-            Expr::If(c, t, f) => {
-                c.collect_vars(found, bound);
-                t.collect_vars(found, bound);
-                f.collect_vars(found, bound);
-            }
             Expr::Let(name, value, body) => {
                 value.collect_vars(found, bound);
                 bound.push(name.clone());
                 body.collect_vars(found, bound);
                 bound.pop();
+            }
+            _ => {
+                if let Expr::Call(name, _) = self {
+                    note(name, found);
+                }
+                self.for_each_child(|child| child.collect_vars(found, bound));
             }
         }
     }
@@ -308,4 +245,50 @@ pub struct Statement {
     /// line: `(arrow start, arrow end, answer end)`. The answer runs from
     /// the arrow to the statement's `;`, a trailing comment, or the end.
     pub answer: Option<(usize, usize, usize)>,
+}
+
+impl std::ops::Neg for Expr {
+    type Output = Self;
+    fn neg(self) -> Self {
+        // Keep a^-3 a simple literal exponent.
+        match self {
+            Self::Num(value, radix) => Self::Num(value.neg(), radix),
+            other => Self::mul(vec![Self::num(-1), other]),
+        }
+    }
+}
+
+impl std::ops::Sub for Expr {
+    type Output = Self;
+    fn sub(self, rhs: Self) -> Self {
+        Self::add(vec![self, -rhs])
+    }
+}
+
+impl std::ops::Div for Expr {
+    type Output = Self;
+    fn div(self, rhs: Self) -> Self {
+        Self::mul(vec![
+            self,
+            Self::Pow(Box::new(rhs), Box::new(Self::num(-1))),
+        ])
+    }
+}
+
+// Preserve the original constructor API for downstream callers that do not
+// import the operator traits. The traits above implement the actual operations.
+#[expect(
+    clippy::should_implement_trait,
+    reason = "compatibility aliases for implemented operators"
+)]
+impl Expr {
+    pub fn neg(value: Self) -> Self {
+        -value
+    }
+    pub fn sub(lhs: Self, rhs: Self) -> Self {
+        lhs - rhs
+    }
+    pub fn div(lhs: Self, rhs: Self) -> Self {
+        lhs / rhs
+    }
 }

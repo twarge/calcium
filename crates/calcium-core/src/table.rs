@@ -63,20 +63,35 @@ pub(crate) fn read(block: &Block) -> Option<Table<'_>> {
     if block.lines.len() < 3 || !first.ends_with('=') {
         return None;
     }
-    let mut lines = block.lines[1..].iter().map(|line| line.as_str()).filter(|line| !is_comment(line));
+    let mut lines = block.lines[1..]
+        .iter()
+        .map(|line| line.as_str())
+        .filter(|line| !is_comment(line));
     let headings = cells(lines.next()?)?;
     let dashes = cells(lines.next()?)?;
     if dashes.is_empty() || !dashes.iter().all(|cell| is_rule(cell)) {
         return None;
     }
     let name = match parse_line(&format!("{first} 0")).as_slice() {
-        [Statement { stmt: Stmt::Define { name, params: None, .. }, .. }] => name.clone(),
+        [
+            Statement {
+                stmt: Stmt::Define {
+                    name, params: None, ..
+                },
+                ..
+            },
+        ] => name.clone(),
         _ => return None,
     };
     // A line that does not start with a bar is a row of nothing, which
     // `definition` has something to say about.
     let rows = lines.map(|line| cells(line).unwrap_or_default()).collect();
-    Some(Table { name, headings, rows, dashes: dashes.len() })
+    Some(Table {
+        name,
+        headings,
+        rows,
+        dashes: dashes.len(),
+    })
 }
 
 impl Table<'_> {
@@ -85,7 +100,11 @@ impl Table<'_> {
     pub fn definition(&self) -> Statement {
         let body = self.dictionary().unwrap_or_else(Expr::Error);
         Statement {
-            stmt: Stmt::Define { name: self.name.clone(), params: None, body },
+            stmt: Stmt::Define {
+                name: self.name.clone(),
+                params: None,
+                body,
+            },
             arrow: false,
             answer: None,
         }
@@ -106,7 +125,11 @@ impl Table<'_> {
             }
         }
         if self.dashes != columns.len() {
-            return Err(format!("the table has {} columns and dashes for {}", columns.len(), self.dashes));
+            return Err(format!(
+                "the table has {} columns and dashes for {}",
+                columns.len(),
+                self.dashes
+            ));
         }
         let mut rows: Vec<(String, Expr)> = Vec::with_capacity(self.rows.len());
         let mut names = std::collections::HashSet::new();
@@ -119,7 +142,11 @@ impl Table<'_> {
                 return Err("a row of the table has no name".to_string());
             }
             if row.len() != columns.len() {
-                return Err(format!("the row {name} has {} cells for {} columns", row.len(), columns.len()));
+                return Err(format!(
+                    "the row {name} has {} cells for {} columns",
+                    row.len(),
+                    columns.len()
+                ));
             }
             if !names.insert(name.clone()) {
                 return Err(format!("two rows are named {name}"));
@@ -159,7 +186,9 @@ fn calculation(cell: &str, unit: Option<&Expr>) -> Expr {
 /// How many rows a value has that is a table: a dictionary of dictionaries.
 pub(crate) fn row_count(value: &Expr) -> Option<usize> {
     match value {
-        Expr::Dict(rows) if !rows.is_empty() && rows.iter().all(|(_, row)| matches!(row, Expr::Dict(_))) => {
+        Expr::Dict(rows)
+            if !rows.is_empty() && rows.iter().all(|(_, row)| matches!(row, Expr::Dict(_))) =>
+        {
             Some(rows.len())
         }
         _ => None,
@@ -168,7 +197,11 @@ pub(crate) fn row_count(value: &Expr) -> Option<usize> {
 
 /// A table in few words, where a whole one would be too much to show.
 pub(crate) fn summary(rows: usize) -> String {
-    if rows == 1 { "1 row".to_string() } else { format!("{rows} rows") }
+    if rows == 1 {
+        "1 row".to_string()
+    } else {
+        format!("{rows} rows")
+    }
 }
 
 /// Whether a heading's or a row's name reads as `number`: `010` as 10 and
@@ -176,50 +209,64 @@ pub(crate) fn summary(rows: usize) -> String {
 pub(crate) fn reads_as(name: &str, number: f64) -> bool {
     let plain = |text: &str| {
         let starts = |c: char| c.is_ascii_digit() || matches!(c, '.' | '-' | '+');
-        if text.starts_with(starts) { text.parse::<f64>().ok() } else { None }
+        if text.starts_with(starts) {
+            text.parse::<f64>().ok()
+        } else {
+            None
+        }
     };
     let value = match name.split_once('/') {
-        Some((over, under)) => plain(over.trim()).zip(plain(under.trim())).map(|(over, under)| over / under),
+        Some((over, under)) => plain(over.trim())
+            .zip(plain(under.trim()))
+            .map(|(over, under)| over / under),
         None => plain(name),
     };
     value.is_some_and(|value| (value - number).abs() <= 1e-12 * number.abs())
 }
 
+type LineParts = Vec<(Part, Range<usize>)>;
+
 /// What each line of a block is made of, when the block is a table: byte
 /// ranges of the line, in order. The first line, with the name the table
 /// defines, reads like any other and has none.
-pub(crate) fn parts(block: &Block) -> Option<Vec<Vec<(Part, Range<usize>)>>> {
+pub(crate) fn parts(block: &Block) -> Option<Vec<LineParts>> {
     read(block)?;
     let mut seen = 0;
-    let lines = block.lines.iter().enumerate().map(|(index, line)| {
-        let mut out = Vec::new();
-        if index == 0 {
-            return out;
-        }
-        if is_comment(line) {
-            out.push((Part::Comment, line.len() - line.trim_start().len()..line.len()));
-            return out;
-        }
-        seen += 1;
-        let (marks, spans, comment) = split(line);
-        out.extend(marks.into_iter().map(|at| (Part::Mark, at..at + 1)));
-        for (column, span) in spans.into_iter().enumerate() {
-            match (seen, column) {
-                (1, _) => {
-                    let (name, unit) = heading_parts(&line[span.clone()]);
-                    out.push((Part::Name, span.start..span.start + name.len()));
-                    out.extend(unit.map(|unit| (Part::Code, span.start + unit.start..span.start + unit.end)));
-                }
-                (2, _) => out.push((Part::Mark, span)),
-                (_, 0) => out.push((Part::Name, span)),
-                _ => out.push((Part::Code, span)),
+    let lines =
+        block.lines.iter().enumerate().map(|(index, line)| {
+            let mut out = Vec::new();
+            if index == 0 {
+                return out;
             }
-        }
-        out.extend(comment.map(|at| (Part::Comment, at..line.len())));
-        out.retain(|(_, range)| !range.is_empty());
-        out.sort_by_key(|(_, range)| range.start);
-        out
-    });
+            if is_comment(line) {
+                out.push((
+                    Part::Comment,
+                    line.len() - line.trim_start().len()..line.len(),
+                ));
+                return out;
+            }
+            seen += 1;
+            let (marks, spans, comment) = split(line);
+            out.extend(marks.into_iter().map(|at| (Part::Mark, at..at + 1)));
+            for (column, span) in spans.into_iter().enumerate() {
+                match (seen, column) {
+                    (1, _) => {
+                        let (name, unit) = heading_parts(&line[span.clone()]);
+                        out.push((Part::Name, span.start..span.start + name.len()));
+                        out.extend(unit.map(|unit| {
+                            (Part::Code, span.start + unit.start..span.start + unit.end)
+                        }));
+                    }
+                    (2, _) => out.push((Part::Mark, span)),
+                    (_, 0) => out.push((Part::Name, span)),
+                    _ => out.push((Part::Code, span)),
+                }
+            }
+            out.extend(comment.map(|at| (Part::Comment, at..line.len())));
+            out.retain(|(_, range)| !range.is_empty());
+            out.sort_by_key(|(_, range)| range.start);
+            out
+        });
     Some(lines.collect())
 }
 
@@ -310,7 +357,10 @@ fn unescaped(cell: &str) -> String {
 /// A name as it is looked up: in quotes or not, it is the same.
 fn text(name: &str) -> String {
     let name = unescaped(name);
-    match name.strip_prefix('"').and_then(|name| name.strip_suffix('"')) {
+    match name
+        .strip_prefix('"')
+        .and_then(|name| name.strip_suffix('"'))
+    {
         Some(inside) => inside.to_string(),
         None => name,
     }
@@ -331,26 +381,51 @@ sizes = # AS568
 ";
 
     fn answers(source: &str) -> Vec<String> {
-        evaluate(source).answers.into_iter().map(|answer| answer.text).collect()
+        evaluate(source)
+            .answers
+            .into_iter()
+            .map(|answer| answer.text)
+            .collect()
     }
 
     /// The reference has what a table answers; this is what it does not.
     #[test]
     fn a_lookup_that_finds_nothing_says_what_there_is() {
         let asked = [
-            ("sizes[999, \"inner\"]", "there is no 999 in sizes: it has 010, 110, 1/4\""),
-            ("sizes[110, \"use\"]", "there is no use in sizes[110]: it has dash, inner"),
+            (
+                "sizes[999, \"inner\"]",
+                "there is no 999 in sizes: it has 010, 110, 1/4\"",
+            ),
+            (
+                "sizes[110, \"use\"]",
+                "there is no use in sizes[110]: it has dash, inner",
+            ),
             // A mistake in a cell is that cell's alone.
-            ("sizes[010, \"use\"]", "unexpected trailing input in \"small, for grease\""),
+            (
+                "sizes[010, \"use\"]",
+                "unexpected trailing input in \"small, for grease\"",
+            ),
             ("sizes[010, \"inner\"]", "(6.07 ± 0.13) mm"),
-            ("sizes[1/4, \"inner\"]", "there is no 0.25 in sizes: it has 010, 110, 1/4\""),
+            (
+                "sizes[1/4, \"inner\"]",
+                "there is no 0.25 in sizes: it has 010, 110, 1/4\"",
+            ),
             ("sizes[\"1/4\\\"\", \"use\"]", "\"a | in it\""),
-            ("sizes[3 mm]", "sizes is looked up by a text or a number, not by 3 mm"),
+            (
+                "sizes[3 mm]",
+                "sizes is looked up by a text or a number, not by 3 mm",
+            ),
             // Not known yet, and not everything in the table.
             ("sizes[size, \"inner\"]", "sizes[size, \"inner\"]"),
-            ("{\"1\": 2, \"01\": 3}[1]", "1 could be \"1\" or \"01\" in the dictionary: ask for it in quotes"),
+            (
+                "{\"1\": 2, \"01\": 3}[1]",
+                "1 could be \"1\" or \"01\" in the dictionary: ask for it in quotes",
+            ),
         ];
-        let source: String = asked.iter().map(|(ask, _)| format!("    {ask} =>\n")).collect();
+        let source: String = asked
+            .iter()
+            .map(|(ask, _)| format!("    {ask} =>\n"))
+            .collect();
         let expected: Vec<&str> = asked.iter().map(|(_, answer)| *answer).collect();
         assert_eq!(answers(&format!("{SIZES}\n{source}")), expected);
     }
@@ -358,15 +433,34 @@ sizes = # AS568
     #[test]
     fn a_malformed_table_says_what_is_wrong_with_it() {
         let tables = [
-            ("| a | b |\n | - |\n | 1 | 2 |", "the table has 2 columns and dashes for 1"),
-            ("| a | b |\n | - | - |\n | 1 | 2 | 3 |", "the row 1 has 3 cells for 2 columns"),
-            ("| a | b |\n | - | - |\n 1, 2", "every line of a table starts with a |"),
-            ("| a | b |\n | - | - |\n | 1 | 2 |\n | 1 | 3 |", "two rows are named 1"),
-            ("| a | a |\n | - | - |\n | 1 | 2 |", "two columns are named a"),
+            (
+                "| a | b |\n | - |\n | 1 | 2 |",
+                "the table has 2 columns and dashes for 1",
+            ),
+            (
+                "| a | b |\n | - | - |\n | 1 | 2 | 3 |",
+                "the row 1 has 3 cells for 2 columns",
+            ),
+            (
+                "| a | b |\n | - | - |\n 1, 2",
+                "every line of a table starts with a |",
+            ),
+            (
+                "| a | b |\n | - | - |\n | 1 | 2 |\n | 1 | 3 |",
+                "two rows are named 1",
+            ),
+            (
+                "| a | a |\n | - | - |\n | 1 | 2 |",
+                "two columns are named a",
+            ),
             ("| a | b |\n | - | - |", "there is no 1 in t: it is empty"),
         ];
         for (table, why) in tables {
-            assert_eq!(answers(&format!("t =\n {table}\nt[1, \"b\"] =>")), [why], "{table}");
+            assert_eq!(
+                answers(&format!("t =\n {table}\nt[1, \"b\"] =>")),
+                [why],
+                "{table}"
+            );
         }
         // Without its dashes it is a calculation, as ever.
         assert_eq!(answers("y =\n  |3 - 5|\ny =>"), ["2"]);
@@ -384,7 +478,10 @@ row = t[1]
 row[\"b\"] - t[1, \"b\"] =>
 t[2, \"b\"] - t[1, \"b\"] =>
 row =>";
-        assert_eq!(answers(source), ["0", "(0 ± 0.42) mm", "{a: \"1\", b: (5 ± 0.3) mm}"]);
+        assert_eq!(
+            answers(source),
+            ["0", "(0 ± 0.42) mm", "{a: \"1\", b: (5 ± 0.3) mm}"]
+        );
     }
 
     /// The names in a table are the texts they are looked up by, and a `#` in
@@ -397,20 +494,39 @@ row =>";
             tokens(source)[line]
                 .iter()
                 .filter(|span| span.class != TokenClass::Operator)
-                .map(|span| (span.class, text[span.offset..span.offset + span.length].iter().collect()))
+                .map(|span| {
+                    (
+                        span.class,
+                        text[span.offset..span.offset + span.length]
+                            .iter()
+                            .collect(),
+                    )
+                })
                 .collect()
         };
         let named = |class, text: &str| (class, text.to_string());
         assert_eq!(
             words(1),
-            [named(TokenClass::Str, "# of teeth"), named(TokenClass::Str, "d"), named(TokenClass::Name, "mm")]
+            [
+                named(TokenClass::Str, "# of teeth"),
+                named(TokenClass::Str, "d"),
+                named(TokenClass::Name, "mm")
+            ]
         );
         assert_eq!(
             words(3),
-            [named(TokenClass::Str, "#7"), named(TokenClass::Number, "2"), named(TokenClass::Name, "wall")]
+            [
+                named(TokenClass::Str, "#7"),
+                named(TokenClass::Number, "2"),
+                named(TokenClass::Name, "wall")
+            ]
         );
-        let comments: Vec<Option<usize>> = line_info(source).iter().map(|line| line.comment).collect();
+        let comments: Vec<Option<usize>> =
+            line_info(source).iter().map(|line| line.comment).collect();
         assert_eq!(comments, [None, None, None, Some(18)]);
-        assert_eq!(completions(&format!("{source}\n\n"), 5, "t")[0].value, "1 row");
+        assert_eq!(
+            completions(&format!("{source}\n\n"), 5, "t")[0].value,
+            "1 row"
+        );
     }
 }

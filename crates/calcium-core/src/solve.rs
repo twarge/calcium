@@ -122,14 +122,8 @@ fn solve_for_inner(env: &Env, name: &str) -> Option<Expr> {
 }
 
 fn contains_solve_call(expr: &Expr) -> bool {
-    match expr {
-        Expr::Call(name, args) => {
-            name == "solve" || args.iter().any(|a| contains_solve_call(&a.value))
-        }
-        Expr::Add(items) | Expr::Mul(items) => items.iter().any(contains_solve_call),
-        Expr::Pow(a, b) | Expr::Convert(a, b) => contains_solve_call(a) || contains_solve_call(b),
-        _ => false,
-    }
+    expr.find(&|node| matches!(node, Expr::Call(name, _) if name == "solve"))
+        .is_some()
 }
 
 fn solve_relation(env: &Env, lhs: &Expr, rhs: &Expr, name: &str) -> Option<Expr> {
@@ -181,14 +175,17 @@ fn solve_relation_holding(
                     // `a^2 + b^2 = c^2` for `c` answers `9.434 miles`, not
                     // `[9.434 miles, -9.434 miles]`.
                     if linear.is_zero() {
-                        let ratio = Expr::div(
-                            Expr::neg(constant.clone()),
-                            quadratic.clone(),
-                        );
+                        let ratio = Expr::div(Expr::neg(constant.clone()), quadratic.clone());
                         let root = Expr::Call("sqrt".to_string(), vec![Arg::positional(ratio)]);
                         return Some(env.eval_suppressing(&root, &suppressed));
                     }
-                    return Some(quadratic_roots(env, quadratic, linear, constant, &suppressed));
+                    return Some(quadratic_roots(
+                        env,
+                        quadratic,
+                        linear,
+                        constant,
+                        &suppressed,
+                    ));
                 }
                 if !linear.is_zero() {
                     return Some(env.eval_suppressing(

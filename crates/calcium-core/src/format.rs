@@ -151,7 +151,12 @@ fn write_bare(out: &mut String, expr: &Expr, fmt: &NumFormat) {
         Expr::Add(terms) => write_sum(out, terms, fmt),
         Expr::Mul(factors) => write_product(out, factors, fmt),
         // A half power reads back as `sqrt`, which is how a user would write it.
-        Expr::Pow(base, exp) if exp.as_num().map(|e| e.eq_num(&Num::ratio(1, 2))).unwrap_or(false) => {
+        Expr::Pow(base, exp)
+            if exp
+                .as_num()
+                .map(|e| e.eq_num(&Num::ratio(1, 2)))
+                .unwrap_or(false) =>
+        {
             out.push_str("sqrt(");
             write_expr(out, base, Prec::Lowest, fmt);
             out.push(')');
@@ -159,10 +164,13 @@ fn write_bare(out: &mut String, expr: &Expr, fmt: &NumFormat) {
         // `x^-1` reads better as `1/x`. Higher negative powers keep the
         // exponent form, so `a^-3` stays `a^-3`.
         Expr::Pow(base, exp)
-            if exp.as_num().map(|e| e.eq_num(&Num::from_i64(-1))).unwrap_or(false)
+            if exp
+                .as_num()
+                .map(|e| e.eq_num(&Num::from_i64(-1)))
+                .unwrap_or(false)
                 && !matches!(&**base, Expr::Num(..)) =>
         {
-            write_product(out, &[expr.clone()], fmt)
+            write_product(out, std::slice::from_ref(expr), fmt)
         }
         Expr::Pow(base, exp) => {
             write_expr(out, base, Prec::Atom, fmt);
@@ -376,7 +384,7 @@ fn rounded_sides(value: &Expr, over: &Expr, under: &Expr, fmt: &NumFormat) -> Op
             continue;
         }
         match &unit {
-            Some(unit) if render(unit) != render(&rest) => return None,
+            Some(unit) if unit != &rest => return None,
             Some(_) => {}
             None => unit = Some(rest),
         }
@@ -385,14 +393,23 @@ fn rounded_sides(value: &Expr, over: &Expr, under: &Expr, fmt: &NumFormat) -> Op
     if over < 0.0 || under < 0.0 {
         return None;
     }
-    let least = [over, under].into_iter().filter(|width| *width > 0.0).fold(f64::INFINITY, f64::min);
+    let least = [over, under]
+        .into_iter()
+        .filter(|width| *width > 0.0)
+        .fold(f64::INFINITY, f64::min);
     if !least.is_finite() {
         return None;
     }
     // The decimal place of the uncertainty's second significant digit.
     let place = least.log10().floor() as i32 - 1;
     let quantum = 10f64.powi(place);
-    let shown = |x: f64| format_number(&Num::from_f64((x / quantum).round() * quantum), Radix::Dec, fmt);
+    let shown = |x: f64| {
+        format_number(
+            &Num::from_f64((x / quantum).round() * quantum),
+            Radix::Dec,
+            fmt,
+        )
+    };
     // Sides that read the same once rounded are one size.
     let (up, down) = (shown(over), shown(under));
     let text = if up == down {
@@ -514,9 +531,7 @@ fn needs_explicit_one(term: &Expr, fmt: &NumFormat) -> bool {
 /// Splits a leading minus out of a term, returning the positive remainder.
 fn split_sign(term: &Expr) -> (bool, Expr) {
     match term {
-        Expr::Num(value, radix) if value.is_negative() => {
-            (true, Expr::Num(value.neg(), *radix))
-        }
+        Expr::Num(value, radix) if value.is_negative() => (true, Expr::Num(value.neg(), *radix)),
         Expr::Mul(factors) => {
             let mut factors = factors.clone();
             for factor in factors.iter_mut() {
@@ -587,7 +602,10 @@ fn write_product(out: &mut String, factors: &[Expr], fmt: &NumFormat) {
                     if e.eq_num(&Num::from_i64(-1)) {
                         denominator.push((**base).clone());
                     } else {
-                        denominator.push(Expr::Pow(base.clone(), Box::new(Expr::Num(e.neg(), Radix::Dec))));
+                        denominator.push(Expr::Pow(
+                            base.clone(),
+                            Box::new(Expr::Num(e.neg(), Radix::Dec)),
+                        ));
                     }
                 }
                 _ => numerator.push(factor.clone()),
@@ -627,12 +645,8 @@ fn write_product(out: &mut String, factors: &[Expr], fmt: &NumFormat) {
     // A lone number keeps its written style — the sig-figs tag on a rounded
     // `4.0 m` survives — while a folded product is plain decimal.
     let folded_style = if numbers == 1 { sole_style } else { Radix::Dec };
-    if saw_number && !product.is_one() {
+    if saw_number && (!product.is_one() || (numerator.is_empty() && denominator.is_empty())) {
         coefficient = Some(Expr::Num(product.clone(), folded_style));
-    } else if saw_number && numerator.is_empty() && denominator.is_empty() {
-        coefficient = Some(Expr::Num(product.clone(), folded_style));
-    } else if saw_number && product.is_one() {
-        // `1*x` renders as plain `x`.
     }
     // Radix-tagged literals keep their own notation and are never folded.
     if coefficient.is_none() {
@@ -657,10 +671,17 @@ fn write_product(out: &mut String, factors: &[Expr], fmt: &NumFormat) {
         // `1 x` reads as `x`; `-1 x` as `-x`. But a unit keeps its
         // coefficient — `1 hr` and `1 kg*m/s^2` would otherwise lose the
         // number entirely.
-        let is_one = coefficient.as_num().map(|n| n.abs().is_one()).unwrap_or(false)
+        let is_one = coefficient
+            .as_num()
+            .map(|n| n.abs().is_one())
+            .unwrap_or(false)
             && !names_a_unit;
         if is_one && !numerator.is_empty() {
-            if coefficient.as_num().map(|n| n.is_negative()).unwrap_or(false) {
+            if coefficient
+                .as_num()
+                .map(|n| n.is_negative())
+                .unwrap_or(false)
+            {
                 body.push('-');
             }
         } else {

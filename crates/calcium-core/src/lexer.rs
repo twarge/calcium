@@ -12,7 +12,7 @@ use crate::num::Num;
 use num_bigint::BigInt;
 
 /// How a number was written, so `0xCC => 0xCC` can round-trip.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Radix {
     Dec,
     Hex,
@@ -120,7 +120,23 @@ pub struct Token {
 fn is_word_start(c: char) -> bool {
     c.is_alphabetic()
         || c == '_'
-        || matches!(c, '$' | '¥' | '€' | '£' | '₹' | '₽' | '₩' | '¢' | '°' | '∞' | '√' | '∑' | '∏' | '∂' | 'π')
+        || matches!(
+            c,
+            '$' | '¥'
+                | '€'
+                | '£'
+                | '₹'
+                | '₽'
+                | '₩'
+                | '¢'
+                | '°'
+                | '∞'
+                | '√'
+                | '∑'
+                | '∏'
+                | '∂'
+                | 'π'
+        )
 }
 
 fn is_word_continue(c: char) -> bool {
@@ -234,7 +250,9 @@ impl<'a> Lexer<'a> {
                 break; // comment runs to end of line
             }
 
-            let tok = if c.is_ascii_digit() || (c == '.' && matches!(self.peek_at(1), Some(d) if d.is_ascii_digit())) {
+            let tok = if c.is_ascii_digit()
+                || (c == '.' && matches!(self.peek_at(1), Some(d) if d.is_ascii_digit()))
+            {
                 self.lex_number()
             } else if c == '"' {
                 self.lex_string()
@@ -310,7 +328,6 @@ impl<'a> Lexer<'a> {
     }
 
     fn lex_number(&mut self) -> Tok {
-
         // Radix-prefixed integers: 0xFF, 0b1010, 0o777. Underscores allowed.
         if self.peek() == Some('0') {
             if let Some(marker) = self.peek_at(1) {
@@ -399,7 +416,10 @@ impl<'a> Lexer<'a> {
                 // Saturating: a run of digits too long for an i64 is a huge
                 // exponent, not zero, and far past anything representable
                 // either way — the cap keeps the arithmetic below in range.
-                exponent = digits.parse::<i64>().unwrap_or(MAX_EXPONENT).min(MAX_EXPONENT);
+                exponent = digits
+                    .parse::<i64>()
+                    .unwrap_or(MAX_EXPONENT)
+                    .min(MAX_EXPONENT);
                 if negative {
                     exponent = -exponent;
                 }
@@ -434,7 +454,8 @@ impl<'a> Lexer<'a> {
             } else if c == '_' {
                 self.bump();
             } else if c == ',' {
-                let three_digits = (1..=3).all(|n| matches!(self.peek_at(n), Some(d) if d.is_ascii_digit()));
+                let three_digits =
+                    (1..=3).all(|n| matches!(self.peek_at(n), Some(d) if d.is_ascii_digit()));
                 let then_not_digit = !matches!(self.peek_at(4), Some(d) if d.is_ascii_digit());
                 if three_digits && then_not_digit {
                     self.bump(); // the comma
@@ -480,7 +501,8 @@ impl<'a> Lexer<'a> {
             '%' => Tok::Word("%".to_string()),
             '@' => {
                 let text_start = self.pos - 1;
-                while matches!(self.peek(), Some(c) if c.is_alphanumeric() || c == '_' || c == '-') {
+                while matches!(self.peek(), Some(c) if c.is_alphanumeric() || c == '_' || c == '-')
+                {
                     self.bump();
                 }
                 Tok::Directive(self.slice(text_start))
@@ -612,7 +634,13 @@ mod tests {
     #[test]
     fn a_trailing_e_is_eulers_number_not_an_exponent() {
         // `2e` must lex as 2 then the identifier `e`.
-        assert_eq!(toks("2e"), vec![Tok::Num(Num::from_i64(2), Radix::Dec), Tok::Word("e".into())]);
+        assert_eq!(
+            toks("2e"),
+            vec![
+                Tok::Num(Num::from_i64(2), Radix::Dec),
+                Tok::Word("e".into())
+            ]
+        );
     }
 
     #[test]
@@ -641,11 +669,17 @@ mod tests {
         // `$350` must not lex as one identifier, and `60°` must split.
         assert_eq!(
             toks("$350"),
-            vec![Tok::Word("$".into()), Tok::Num(Num::from_i64(350), Radix::Dec)]
+            vec![
+                Tok::Word("$".into()),
+                Tok::Num(Num::from_i64(350), Radix::Dec)
+            ]
         );
         assert_eq!(
             toks("60°"),
-            vec![Tok::Num(Num::from_i64(60), Radix::Dec), Tok::Word("°".into())]
+            vec![
+                Tok::Num(Num::from_i64(60), Radix::Dec),
+                Tok::Word("°".into())
+            ]
         );
     }
 

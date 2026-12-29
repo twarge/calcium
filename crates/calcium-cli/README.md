@@ -25,7 +25,9 @@ review it before replacing the original. Redirecting output to the input
 file can truncate it before Calcium reads it.
 
 Use `check` to compare saved answers with fresh results. It reports each
-mismatch and a final pass count. If a calculation gets skipped, use
+mismatch and a final pass count. Each populated answer is checked separately,
+including multiple statements on one line. A wrong or missing result exits
+with status 1. Empty answer slots are skipped. If a calculation gets skipped, use
 `kinds` to see how Calcium classified the line. Indent it to force a
 calculation.
 

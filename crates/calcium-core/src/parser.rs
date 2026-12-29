@@ -11,8 +11,11 @@
 //!    lookahead: `in` converts only when followed by something that can begin
 //!    an expression.
 
+mod statements;
+
 use crate::ast::*;
-use crate::lexer::{lex, Radix, Tok, Token};
+
+use crate::lexer::{Radix, Tok, Token, lex};
 use crate::num::Num;
 
 /// Words that never merge into a multi-word identifier.
@@ -57,6 +60,10 @@ pub struct Parser {
 
 /// Parses one logical line, which may hold several `;`-separated statements.
 pub fn parse_line(src: &str) -> Vec<Statement> {
+    parse_statements(src, false)
+}
+
+pub(crate) fn parse_statements(src: &str, explicit_code: bool) -> Vec<Statement> {
     Parser {
         tokens: lex(src),
         pos: 0,
@@ -65,7 +72,7 @@ pub fn parse_line(src: &str) -> Vec<Statement> {
         depth: 0,
         chain_cut: false,
     }
-    .statements()
+    .statements(explicit_code)
 }
 
 /// Parses a single expression. Convenience for tests and for the solver.
@@ -142,205 +149,6 @@ impl Parser {
             return false;
         }
         self.peek_word() == Some("in") && self.starts_primary_at(1)
-    }
-
-    // -- statements ---------------------------------------------------------
-
-    fn statements(&mut self) -> Vec<Statement> {
-        let mut out = Vec::new();
-        loop {
-            while self.eat(&Tok::Semi) {}
-            if self.at_end() {
-                break;
-            }
-            out.push(self.statement());
-            if !matches!(self.peek(), Tok::Semi | Tok::Eof) {
-                // Unconsumed junk: record it and resynchronize at the next `;`.
-                // An arrow in the junk is honoured only for a chain cut off
-                // at its cap, where the answer is that error. Other junk
-                // stays silent: hard-wrapped prose that reads as code — a
-                // sentence mentioning `=>` — must not sprout an error.
-                let start = self.pos;
-                let mut depth = 0i32;
-                let mut answer = None;
-                loop {
-                    match self.peek() {
-                        Tok::Eof => break,
-                        Tok::Arrow => {
-                            answer = self.take_arrow();
-                            break;
-                        }
-                        Tok::LParen | Tok::LBracket | Tok::LBrace => depth += 1,
-                        Tok::RParen | Tok::RBracket | Tok::RBrace => depth -= 1,
-                        Tok::Semi if depth <= 0 => break,
-                        _ => {}
-                    }
-                    self.bump();
-                }
-                if self.pos == start {
-                    self.bump();
-                }
-                if let Some(last) = out.last_mut() {
-                    if std::mem::take(&mut self.chain_cut) {
-                        last.stmt = Stmt::Expr(Expr::Error(TOO_DEEP.to_string()));
-                        if answer.is_some() {
-                            last.arrow = true;
-                            last.answer = answer;
-                        }
-                    } else if !matches!(last.stmt, Stmt::Expr(Expr::Error(_))) {
-                        last.stmt = Stmt::Expr(Expr::Error("unexpected input".to_string()));
-                    }
-                }
-            }
-        }
-        out
-    }
-
-    fn statement(&mut self) -> Statement {
-        if let Tok::Directive(name) = self.peek().clone() {
-            self.bump();
-            let value = if self.eat(&Tok::Eq) {
-                Some(self.expr())
-            } else {
-                None
-            };
-            let answer = self.take_arrow();
-            return Statement {
-                stmt: Stmt::Directive { name, value },
-                arrow: answer.is_some(),
-                answer,
-            };
-        }
-
-        // `name +=` — a summing definition.
-        let checkpoint = self.pos;
-        if self.peek_word().is_some() {
-            let name = self.identifier();
-            if self.eat(&Tok::PlusEq) {
-                let answer = self.take_arrow();
-                return Statement {
-                    stmt: Stmt::SumDefine { name },
-                    arrow: answer.is_some(),
-                    answer,
-                };
-            }
-            self.pos = checkpoint;
-        }
-
-        // `name = body` / `name(params) = body`, versus a bare expression or a
-        // general equation.
-        if let Some(stmt) = self.try_definition() {
-            let answer = self.take_arrow();
-            return Statement {
-                stmt,
-                arrow: answer.is_some(),
-                answer,
-            };
-        }
-
-        let lhs = self.expr();
-        if self.eat(&Tok::Eq) {
-            let rhs = self.expr();
-            let answer = self.take_arrow();
-            return Statement {
-                stmt: Stmt::Equation { lhs, rhs },
-                arrow: answer.is_some(),
-                answer,
-            };
-        }
-        let answer = self.take_arrow();
-        Statement {
-            stmt: Stmt::Expr(lhs),
-            arrow: answer.is_some(),
-            answer,
-        }
-    }
-
-    /// Recognizes `name = ...` and `name(a, b) = ...`, rewinding if the line
-    /// turns out to be something else (`12x + 13y = 163`).
-    fn try_definition(&mut self) -> Option<Stmt> {
-        let checkpoint = self.pos;
-        if self.peek_word().is_none() {
-            return None;
-        }
-        let name = self.identifier();
-        // `in` is the one keyword that is also a real unit name (inches), and
-        // the prelude has to be able to define it.
-        if is_keyword(&name) && name != "in" {
-            self.pos = checkpoint;
-            return None;
-        }
-
-        let mut params = None;
-        if matches!(self.peek(), Tok::LParen) {
-            let save = self.pos;
-            self.bump();
-            let mut names = Vec::new();
-            let mut ok = true;
-            if !matches!(self.peek(), Tok::RParen) {
-                loop {
-                    if self.peek_word().is_none() {
-                        ok = false;
-                        break;
-                    }
-                    names.push(self.identifier());
-                    if self.eat(&Tok::Comma) {
-                        continue;
-                    }
-                    break;
-                }
-            }
-            if ok && self.eat(&Tok::RParen) && matches!(self.peek(), Tok::Eq) {
-                params = Some(names);
-            } else {
-                self.pos = save;
-                self.pos = checkpoint;
-                return None;
-            }
-        }
-
-        if !matches!(self.peek(), Tok::Eq) {
-            self.pos = checkpoint;
-            return None;
-        }
-        self.bump(); // '='
-        let body = self.expr();
-        Some(Stmt::Define { name, params, body })
-    }
-
-    /// Consumes a trailing `=>` plus whatever stale result text follows it.
-    /// The result is always regenerated, never trusted.
-    /// The error for a chain past [`MAX_CHAIN`], noted for `statements`.
-    fn cut_off(&mut self) -> Expr {
-        self.chain_cut = true;
-        Expr::Error(TOO_DEEP.to_string())
-    }
-
-    fn take_arrow(&mut self) -> Option<(usize, usize, usize)> {
-        if !matches!(self.peek(), Tok::Arrow) {
-            return None;
-        }
-        let (start, end) = (self.tokens[self.pos].start, self.tokens[self.pos].end);
-        self.bump();
-        self.skip_to_statement_end();
-        // The `;` that ends the statement, or where the line's code ends.
-        Some((start, end, self.tokens[self.pos].start))
-    }
-
-    /// Skips to the next top-level `;`, tracking bracket depth so the `;`
-    /// inside a matrix result like `[1, 3; 2, 4]` does not fool us.
-    fn skip_to_statement_end(&mut self) {
-        let mut depth = 0i32;
-        loop {
-            match self.peek() {
-                Tok::Eof => break,
-                Tok::LParen | Tok::LBracket | Tok::LBrace => depth += 1,
-                Tok::RParen | Tok::RBracket | Tok::RBrace => depth -= 1,
-                Tok::Semi if depth <= 0 => break,
-                _ => {}
-            }
-            self.bump();
-        }
     }
 
     // -- expressions --------------------------------------------------------
@@ -636,7 +444,11 @@ impl Parser {
             }
             // A symbol like `$` or `°` stands alone rather than gluing to a
             // following word, so `$ price` is not one identifier.
-            let symbolic = !w.chars().next().map(|c| c.is_alphabetic() || c == '_').unwrap_or(false);
+            let symbolic = !w
+                .chars()
+                .next()
+                .map(|c| c.is_alphabetic() || c == '_')
+                .unwrap_or(false);
             if symbolic && !parts.is_empty() {
                 break;
             }
@@ -742,9 +554,7 @@ impl Parser {
             // A statement terminator here means the expression simply ran
             // out. Do *not* consume it: the caller still has to see the `=>`,
             // or a line the author asked for an answer on gets none at all.
-            Tok::Arrow | Tok::Semi | Tok::Eof => {
-                Expr::Error("expected a value".to_string())
-            }
+            Tok::Arrow | Tok::Semi | Tok::Eof => Expr::Error("expected a value".to_string()),
             Tok::Invalid(message) => {
                 self.bump();
                 Expr::Error(message)
@@ -769,11 +579,7 @@ impl Parser {
         }
         self.bump();
         let else_branch = self.expr();
-        Expr::If(
-            Box::new(cond),
-            Box::new(then_branch),
-            Box::new(else_branch),
-        )
+        Expr::If(Box::new(cond), Box::new(then_branch), Box::new(else_branch))
     }
 
     fn let_expr(&mut self) -> Expr {
@@ -911,230 +717,4 @@ pub fn n(v: i64) -> Expr {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::format::render;
-
-    /// Round-trips through the formatter, which is the clearest way to assert
-    /// on tree shape without writing out the whole structure.
-    fn p(src: &str) -> String {
-        render(&parse_expr(src))
-    }
-
-    #[test]
-    fn implicit_multiplication_binds_tighter_than_explicit() {
-        // The single most consequential precedence rule in the language.
-        assert_eq!(p("2x/3y"), p("(2*x)/(3*y)"));
-        assert_eq!(p("2*x/3*y"), p("((2*x)/3)*y"));
-        assert_ne!(p("2x/3y"), p("2*x/3*y"));
-    }
-
-    #[test]
-    fn in_is_conversion_only_when_something_follows() {
-        // Inches, because nothing can follow.
-        assert_eq!(p("5 ft + 4 in"), p("5*ft + 4*in"));
-        assert_eq!(p("(5 ft + 4 in)"), p("5*ft + 4*in"));
-        // Conversion, because a unit follows.
-        assert!(matches!(parse_expr("100 ft in m"), Expr::Convert(..)));
-        assert!(matches!(parse_expr("expenses in $/mo"), Expr::Convert(..)));
-        // Lowest precedence: the whole quotient converts, not just `time`.
-        assert!(matches!(
-            parse_expr("distance / time in miles/hour"),
-            Expr::Convert(..)
-        ));
-    }
-
-    #[test]
-    fn let_value_is_not_swallowed_by_conversion() {
-        // `let x = point[0] in ...`: the `in` closes the binding even though a
-        // primary follows it.
-        let e = parse_expr("let x = point[0] in x + 1");
-        assert!(matches!(e, Expr::Let(..)), "got {e:?}");
-    }
-
-    #[test]
-    fn merges_multiword_identifiers() {
-        assert_eq!(parse_expr("mass of earth"), Expr::var("mass of earth"));
-        assert_eq!(
-            parse_expr("cost of trip(gas mileage=x)"),
-            Expr::Call(
-                "cost of trip".to_string(),
-                vec![Arg::named("gas mileage", Expr::var("x"))]
-            )
-        );
-        // A number then a word is multiplication, not a name.
-        assert_eq!(p("10 m"), p("10*m"));
-    }
-
-    #[test]
-    fn symbols_do_not_glue_to_names() {
-        assert_eq!(p("$350"), p("350*$"));
-        assert_eq!(p("60°"), p("60*°"));
-        assert_eq!(p("80%"), p("80*%"));
-    }
-
-    #[test]
-    fn division_and_juxtaposition_in_unit_expressions() {
-        assert_eq!(p("-9.8m/s/s"), p("((-9.8*m)/s)/s"));
-        assert_eq!(p("$100,000/12 month"), p("100000*$/(12*month)"));
-        assert_eq!(p("6.25 height/cm"), p("(6.25*height)/cm"));
-    }
-
-    #[test]
-    fn parses_matrices_and_indexing() {
-        assert_eq!(
-            parse_expr("[1, 2; 3, 4]"),
-            Expr::Matrix(vec![vec![n(1), n(2)], vec![n(3), n(4)]])
-        );
-        assert_eq!(
-            parse_expr("[1, 2, 3]"),
-            Expr::Matrix(vec![vec![n(1), n(2), n(3)]])
-        );
-        assert!(matches!(parse_expr("mat[0,0]"), Expr::Index(..)));
-        assert!(matches!(
-            parse_expr("big matrix[0..1, 1..2]"),
-            Expr::Index(..)
-        ));
-        assert!(matches!(parse_expr("[1, 2; 3, 4]^T"), Expr::Transpose(_)));
-    }
-
-    #[test]
-    fn pipes_are_absolute_value_in_prefix_position_and_or_in_infix() {
-        assert!(matches!(parse_expr("|-4|"), Expr::Abs(_)));
-        assert!(matches!(parse_expr("|point a - point b|"), Expr::Abs(_)));
-        // Nested pipes inside an abs must not read as bitwise-or.
-        assert_eq!(p("|foo|^2 + |bar|^2"), p("|foo|^2 + |bar|^2"));
-        assert!(matches!(parse_expr("|foo|^2"), Expr::Pow(..)));
-        assert!(matches!(
-            parse_expr("a || b"),
-            Expr::Logic(LogicOp::Or, ..)
-        ));
-        assert!(matches!(parse_expr("||vec||"), Expr::Norm(_, None)));
-        assert!(matches!(parse_expr("||vec||1"), Expr::Norm(_, Some(_))));
-    }
-
-    #[test]
-    fn one_over_two_i_is_a_reciprocal_not_a_half() {
-        // `im(z) = 1/2i*(z - conj(z))` only gives the right answer if this
-        // parses as 1/(2i).
-        assert_eq!(p("1/2i"), p("1/(2*i)"));
-    }
-
-    #[test]
-    fn parses_if_and_let() {
-        assert!(matches!(
-            parse_expr("if v < 0 then -v else v"),
-            Expr::If(..)
-        ));
-        // else-if chains nest in the else branch.
-        let chained = parse_expr("if a then 1 else if b then 2 else 3");
-        match chained {
-            Expr::If(_, _, otherwise) => assert!(matches!(*otherwise, Expr::If(..))),
-            other => panic!("expected nested if, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn parses_definitions_and_equations() {
-        let stmts = parse_line("y(x) = m*x + b");
-        assert!(matches!(
-            &stmts[0].stmt,
-            Stmt::Define { name, params: Some(p), .. } if name == "y" && p == &["x"]
-        ));
-
-        let stmts = parse_line("stamp = $0.73");
-        assert!(matches!(&stmts[0].stmt, Stmt::Define { name, params: None, .. } if name == "stamp"));
-
-        // A compound left side is an equation to be solved, not a definition.
-        let stmts = parse_line("12x + 13y = 163");
-        assert!(matches!(&stmts[0].stmt, Stmt::Equation { .. }));
-
-        let stmts = parse_line("coefficients * xy = solution");
-        assert!(matches!(&stmts[0].stmt, Stmt::Equation { .. }));
-
-        let stmts = parse_line("expenses +=");
-        assert!(matches!(&stmts[0].stmt, Stmt::SumDefine { name } if name == "expenses"));
-    }
-
-    #[test]
-    fn discards_stale_results_after_the_arrow() {
-        // The answer is always recomputed, so whatever sits after `=>` is
-        // skipped — including a `;` inside a matrix result.
-        let stmts = parse_line("2 + 2           => 4");
-        assert_eq!(stmts.len(), 1);
-        assert!(stmts[0].arrow);
-        assert_eq!(stmts[0].stmt, Stmt::Expr(Expr::Add(vec![n(2), n(2)])));
-
-        let stmts = parse_line("[1, 2; 3, 4]^T => [1, 3; 2, 4]");
-        assert_eq!(stmts.len(), 1);
-        assert!(stmts[0].arrow);
-    }
-
-    #[test]
-    fn splits_semicolon_separated_statements() {
-        let stmts = parse_line("gap(a, b) = abs(a - b); gap(10, 12) => 2; gap(10, 11) => 1");
-        assert_eq!(stmts.len(), 3);
-        assert!(matches!(&stmts[0].stmt, Stmt::Define { name, .. } if name == "gap"));
-        assert!(stmts[1].arrow && stmts[2].arrow);
-    }
-
-    #[test]
-    fn parses_directives() {
-        let stmts = parse_line("@precision = 8");
-        assert!(matches!(&stmts[0].stmt, Stmt::Directive { name, value: Some(_) } if name == "@precision"));
-        let stmts = parse_line("@fr-FR");
-        assert!(matches!(&stmts[0].stmt, Stmt::Directive { name, value: None } if name == "@fr-FR"));
-    }
-
-    #[test]
-    fn implicit_parameters_follow_order_of_appearance() {
-        // A definition with no parameter list takes its variables in order of
-        // first appearance, so `low + fraction*(high - low)` gets
-        // (low, fraction, high).
-        let body = parse_expr("low + fraction * (high - low)");
-        assert_eq!(body.free_vars(), vec!["low", "fraction", "high"]);
-    }
-
-    #[test]
-    fn let_bound_names_are_not_free() {
-        let body = parse_expr("let x = point[0] in x * ca");
-        assert_eq!(body.free_vars(), vec!["point", "ca"]);
-    }
-
-    #[test]
-    fn depth_capped_nesting_is_an_error_not_a_stack_overflow() {
-        // A stack overflow aborts the whole process — catch_unwind at the FFI
-        // cannot stop it — so the parser has to bound itself. 65,536 levels
-        // used to kill an 8 MiB stack; ~150 sufficed on a 512 KiB thread.
-        let deep = format!("{}1{}", "(".repeat(65_536), ")".repeat(65_536));
-        assert!(matches!(parse_expr(&deep), Expr::Error(_)));
-        assert!(matches!(parse_expr(&"(".repeat(65_536)), Expr::Error(_)));
-        // `-` chains and `^` towers recurse through `unary`, not `expr`.
-        let minus = format!("{}1", "-".repeat(65_536));
-        assert!(p(&minus).contains("nested too deeply"), "got {}", p(&minus));
-        let towers = "2^".repeat(65_536) + "2";
-        assert!(p(&towers).contains("nested too deeply"), "got {}", p(&towers));
-        // Nesting a person could plausibly write is untouched. A paren level
-        // burns two depth units, so 50 levels uses 100 of the 128.
-        let fine = format!("{}1{}", "(".repeat(50), ")".repeat(50));
-        assert_eq!(p(&fine), "1");
-    }
-    #[test]
-    fn a_ragged_matrix_is_an_error_not_a_panic() {
-        // The half-typed state of `[1, 2; 3, 4]`. Downstream code indexes
-        // every row by the width of the first.
-        for src in ["|[1, 2; 3]|", "[1, 2; 3]^T", "[1, 2; 3] * [1, 2; 3, 4]", "[1, 2; 3] + [1, 2; 3, 4]"] {
-            let text = crate::doc::rewrite(&format!("    {src} =>"));
-            assert!(text.contains("matrix rows differ in length"), "{text}");
-        }
-    }
-
-    #[test]
-    fn empty_matrices_and_extreme_exponents_do_not_panic() {
-        for src in ["[] * [1, 2]", "[1, 2] * []", "[] + []", "[] == []", "1.0e-65535", "1.0e-70000 * 2.0"] {
-            crate::doc::rewrite(&format!("    {src} =>"));
-        }
-        crate::doc::rewrite("    [] * x = [1]\n    x =>");
-    }
-
-}
+mod tests;

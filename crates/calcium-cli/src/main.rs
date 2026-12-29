@@ -5,7 +5,7 @@
 //!                                already in the file, and report a pass rate
 //!   calcium typst <file.calcium>   convert the document to Typst markup
 
-use calcium_core::check::{check_source, Report};
+use calcium_core::check::{Report, check_source};
 use std::io::Write;
 use std::process::ExitCode;
 
@@ -111,9 +111,8 @@ fn check(paths: &[String]) -> ExitCode {
         overall.total(),
         overall.rate()
     );
-    // A disagreement fails the run, so `check` can gate a script or CI. A
-    // line with no answer yet is unfinished, not wrong.
-    if overall.wrong > 0 {
+    // Blank slots were excluded before checking. Missing populated slots fail.
+    if overall.wrong + overall.missing > 0 {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS

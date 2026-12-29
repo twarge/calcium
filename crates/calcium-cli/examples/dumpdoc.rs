@@ -8,9 +8,17 @@ fn main() {
         println!("{}|{}|{}", answer.line, answer.is_error, answer.text);
     }
     for plot in &document.plots {
-        println!("plot@{} x={:?} xu={:?} yu={:?}", plot.line, plot.x_label, plot.x_unit, plot.y_unit);
+        println!(
+            "plot@{} x={:?} xu={:?} yu={:?}",
+            plot.line, plot.x_label, plot.x_unit, plot.y_unit
+        );
         for series in &plot.series {
-            println!("  series {} swept={} n={}", series.label, series.swept, series.points.len());
+            println!(
+                "  series {} swept={} n={}",
+                series.label,
+                series.swept,
+                series.points.len()
+            );
             for (x, y) in &series.points {
                 println!("    {x:.12e} {y:.12e}");
             }

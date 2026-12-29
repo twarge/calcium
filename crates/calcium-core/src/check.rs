@@ -6,7 +6,6 @@
 //! against them.
 
 use crate::doc;
-use crate::format::render;
 use crate::parser::parse_expr;
 use crate::simplify::simplify;
 use std::collections::HashMap;
@@ -15,6 +14,7 @@ use std::collections::HashMap;
 #[derive(Clone, Debug)]
 pub struct Expectation {
     pub line: usize,
+    pub start: usize,
     pub source: String,
     pub expected: String,
 }
@@ -23,24 +23,25 @@ pub struct Expectation {
 /// after them, and arrows inside `inline code`, which the prose uses when
 /// talking *about* the operator rather than applying it.
 pub fn expectations(source: &str) -> Vec<Expectation> {
+    populated_slots(source, &doc::ParsedDocument::parse(source))
+}
+
+fn populated_slots(source: &str, parsed: &doc::ParsedDocument<'_>) -> Vec<Expectation> {
     let lines: Vec<&str> = source.lines().collect();
     let mut out: Vec<Expectation> = Vec::new();
     // Slots exist only in code blocks, which already excludes fences and
     // prose that merely mentions the operator.
-    for slot in doc::answer_slot_list(source) {
-        // A line may hold several `;`-separated statements, each with its own
-        // arrow. Only the first is attributed to this line, matching how
-        // `check_source` pairs answers.
-        if out.last().is_some_and(|last| last.line == slot.line) {
+    for slot in parsed.slots() {
+        let Some(line) = lines.get(slot.line) else {
             continue;
-        }
-        let Some(line) = lines.get(slot.line) else { continue };
+        };
         let expected = line[slot.start..slot.end].trim().to_string();
         if expected.is_empty() {
             continue;
         }
         out.push(Expectation {
             line: slot.line,
+            start: slot.start,
             source: line[..slot.arrow].trim().to_string(),
             expected,
         });
@@ -48,22 +49,7 @@ pub fn expectations(source: &str) -> Vec<Expectation> {
     out
 }
 
-/// Blanks out `` `inline code` `` spans.
-pub fn outside_code_spans(line: &str) -> String {
-    let mut out = String::with_capacity(line.len());
-    let mut inside = false;
-    for ch in line.chars() {
-        if ch == '`' {
-            inside = !inside;
-            out.push(' ');
-        } else if inside {
-            out.push(' ');
-        } else {
-            out.push(ch);
-        }
-    }
-    out
-}
+pub use crate::doc::outside_code_spans;
 
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 pub enum Verdict {
@@ -81,8 +67,10 @@ pub fn compare(actual: &str, expected: &str) -> Verdict {
     }
     // Re-parse and canonicalize both, so a difference that is only spelling —
     // term order, spacing — does not read as a wrong answer.
-    let normalize = |text: &str| render(&simplify(&parse_expr(text)));
-    if normalize(actual) == normalize(expected) {
+    let normalize = |text: &str| simplify(&parse_expr(text));
+    let a = normalize(actual);
+    let b = normalize(expected);
+    if !a.has_error() && a == b {
         return Verdict::Equivalent;
     }
     Verdict::Wrong
@@ -121,16 +109,20 @@ impl Report {
 
 /// Checks one document, optionally printing every mismatch.
 pub fn check_source(source: &str, verbose: bool) -> Report {
-    let document = doc::evaluate(source);
-    let mut answers: HashMap<usize, String> = HashMap::new();
-    for answer in &document.answers {
-        answers.entry(answer.line).or_insert(answer.text.clone());
-    }
+    let parsed = doc::ParsedDocument::parse(source);
+    let expected = populated_slots(source, &parsed);
+    let document = parsed.evaluate_in(&mut crate::eval::Env::with_prelude());
+    let answers: HashMap<_, _> = document
+        .answers
+        .iter()
+        .filter(|answer| !answer.is_error)
+        .map(|answer| ((answer.line, answer.span.0), &answer.text))
+        .collect();
 
     let mut report = Report::default();
-    for expectation in expectations(source) {
+    for expectation in expected {
         let line = expectation.line + 1;
-        match answers.get(&expectation.line) {
+        match answers.get(&(expectation.line, expectation.start)) {
             None => {
                 report.missing += 1;
                 if verbose {

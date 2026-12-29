@@ -181,13 +181,21 @@ pub fn sample(env: &Env, args: &[Arg]) -> Option<Plot> {
                 };
                 let points = pair_at(env, fx, fy, &bound, &ts, unit);
                 if !points.is_empty() {
-                    series.push(Series { label, points, swept: sample_xs.is_none() });
+                    series.push(Series {
+                        label,
+                        points,
+                        swept: sample_xs.is_none(),
+                    });
                     continue;
                 }
             }
         }
         if let Some(points) = data_points(env, &resolved) {
-            series.push(Series { label, points, swept: false });
+            series.push(Series {
+                label,
+                points,
+                swept: false,
+            });
             continue;
         }
         // A defined function sweeps its own parameter, so `plot(f, g)`
@@ -207,7 +215,11 @@ pub fn sample(env: &Env, args: &[Arg]) -> Option<Plot> {
         };
         if !points.is_empty() {
             x_label.get_or_insert(bound);
-            series.push(Series { label, points, swept });
+            series.push(Series {
+                label,
+                points,
+                swept,
+            });
         }
     }
     if series.is_empty() {
@@ -359,9 +371,7 @@ fn data_points(env: &Env, expr: &Expr) -> Option<Vec<(f64, f64)>> {
         return Some(
             ys.iter()
                 .enumerate()
-                .filter_map(|(i, y)| {
-                    Some((i as f64, numeric(env, y).filter(|v| v.is_finite())?))
-                })
+                .filter_map(|(i, y)| Some((i as f64, numeric(env, y).filter(|v| v.is_finite())?)))
                 .collect(),
         );
     }
@@ -738,7 +748,11 @@ mod tests {
         // 2 mA at t = 1, expressed in mA: 2, not the 0.002 A of base units.
         assert!((plot.series[0].points.last().unwrap().1 - 2.0).abs() < 1e-9);
         // The axis carries the unit, so the legend does not repeat it.
-        assert!(!plot.series[0].label.contains(" in "), "got {:?}", plot.series[0].label);
+        assert!(
+            !plot.series[0].label.contains(" in "),
+            "got {:?}",
+            plot.series[0].label
+        );
     }
 
     #[test]
