@@ -47,10 +47,15 @@
             { "path": "CompletionPanel.swift", "target-membership": [ "Calcium/compile-sources" ] },
             { "path": "ContentView.swift", "target-membership": [ "Calcium/compile-sources" ] },
             { "path": "DocumentViewState.swift", "target-membership": [ "Calcium/compile-sources" ] },
+            { "path": "EditorSession.swift", "target-membership": [ "Calcium/compile-sources" ] },
+            { "path": "EditorEdits.swift", "target-membership": [ "Calcium/compile-sources" ] },
             { "path": "EditorCommands.swift", "target-membership": [ "Calcium/compile-sources" ] },
             { "path": "EditorView.swift", "target-membership": [ "Calcium/compile-sources" ] },
             { "path": "EditorViewIOS.swift", "target-membership": [ "Calcium/compile-sources" ] },
             {
+              "path": "EditorText.swift",
+              "target-membership": [ "Calcium/compile-sources", "CalciumQuickLook/compile-sources" ],
+            }, {
               "path": "Engine.swift",
               "target-membership": [
                 "Calcium/compile-sources",

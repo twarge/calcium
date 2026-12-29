@@ -147,14 +147,10 @@ struct EditorView: NSViewRepresentable {
         /// The text width the plots were last laid out against; reflow
         /// moves lines, so a width change means repositioning.
         private var plotLayoutWidth: CGFloat = 0
-        /// The answer text last written to each line, so that deleting a `=>`
-        /// can take its answer with it.
-        private var lastAnswerByLine: [Int: String] = [:]
         /// True while we are splicing, so our own edits are not mistaken for
         /// the user's.
         private var isSplicing = false
-        /// The pending recompute, cancelled and rescheduled on every keystroke.
-        private var scheduled: Task<Void, Never>?
+        private let session = EditorSession()
         /// Resolves `#?` requests against the on-device model.
         private let autocomplete = Autocomplete()
 
@@ -428,7 +424,7 @@ struct EditorView: NSViewRepresentable {
         private func rescale(_ textView: NSTextView) {
             scale = min(max(scale, 0.5), 4)
             textView.font = Typography.body(scale)
-            highlight(textView, lines: Engine.lines(of: textView.string))
+            highlight(textView, syntax: Engine.syntax(of: textView.string))
             persistViewStateSoon(for: textView)
         }
 
@@ -441,17 +437,20 @@ struct EditorView: NSViewRepresentable {
         // that manager — the document is a plain observable object now, and
         // setting its text registers nothing.
 
-        /// What one keystroke may cost before answers stop being computed
-        /// inline: half a 60 Hz frame, leaving the other half for the text
-        /// view's own work.
-        private static let inlineBudget: TimeInterval = 0.008
-        /// What the last refresh actually cost — the estimate that decides
-        /// whether the next keystroke can afford one.
-        private var evalCost: TimeInterval = 0
+        func textView(_ textView: NSTextView, shouldChangeTextIn range: NSRange,
+                      replacementString replacement: String?) -> Bool {
+            guard replacement == "", !isSplicing, !textView.hasMarkedText(),
+                  textView.selectedRanges.count == 1, textView.undoManager?.isUndoing != true,
+                  textView.undoManager?.isRedoing != true,
+                  let expanded = AnswerSplicer.deletion(range, in: textView.string, slots: Engine.answerSlots)
+            else { return true }
+            textView.insertText("", replacementRange: expanded)
+            return false
+        }
 
         func textDidChange(_ notification: Notification) {
             guard !isSplicing, let textView = notification.object as? NSTextView else { return }
-            scheduled?.cancel()
+            session.invalidate()
             // Answers land on the keystroke itself. Three things rule the
             // inline pass out, and each falls back to the pause: an
             // input-method composition (never interrupt marked text), an
@@ -460,7 +459,7 @@ struct EditorView: NSViewRepresentable {
             // evaluate between keystrokes.
             let undo = textView.undoManager
             let undoBusy = (undo?.isUndoing ?? false) || (undo?.isRedoing ?? false)
-            if !undoBusy, !textView.hasMarkedText(), evalCost < Self.inlineBudget {
+            if !undoBusy, !textView.hasMarkedText(), session.canEvaluateInline {
                 refreshAnswers(in: textView)
                 // `#?` queries still wait for the typing to stop: each reply
                 // costs a language-model request, and the in-flight guard is
@@ -473,7 +472,7 @@ struct EditorView: NSViewRepresentable {
                 // Restyle even while evaluation waits: a character typed on
                 // a prose line must be born proportional, not corrected to
                 // it a beat later.
-                highlight(textView, lines: Engine.lines(of: textView.string))
+                highlight(textView, syntax: Engine.syntax(of: textView.string))
                 scheduleRefresh(of: textView)
             }
             updateCompletions(in: textView)
@@ -517,15 +516,17 @@ struct EditorView: NSViewRepresentable {
             let caret = textView.selectedRange()
             guard caret.length == 0 else { return false }
 
-            if let line = answerLine(at: caret.location, in: textView),
-               caret.location >= line.afterArrow,
-               caret.location < line.contentsEnd
+            if let destination = AnswerSplicer.returnDestination(
+                at: caret.location, in: textView.string, slots: Engine.answerSlots)
             {
-                textView.setSelectedRange(NSRange(location: line.contentsEnd, length: 0))
+                textView.setSelectedRange(NSRange(location: destination, length: 0))
                 return false // let the text view insert the newline at the new spot
             }
 
-            switch listContinuation(at: caret.location, in: textView) {
+            switch MarkdownCommands.listContinuation(
+                at: caret.location, in: textView.string as NSString,
+                isProse: { lastLines.indices.contains($0) && lastLines[$0].kind == .prose })
+            {
             case .continue(let marker):
                 textView.insertText("\n" + marker, replacementRange: caret)
                 return true
@@ -539,59 +540,11 @@ struct EditorView: NSViewRepresentable {
             }
         }
 
-        /// What Return should do about a Markdown list on the caret's line.
-        private enum ListAction {
-            case `continue`(String)
-            case terminate(NSRange)
-            case none
-        }
-
-        private static let listContinuationRegex = try! NSRegularExpression(
-            pattern: "^(\\s*)([-*>]|\\d+\\.)( +)")
-
-        private func listContinuation(at caret: Int, in textView: NSTextView) -> ListAction {
-            let text = textView.string as NSString
-            let index = lineNumber(at: caret, in: text)
-            guard lastLines.indices.contains(index), lastLines[index].kind == .prose else {
-                return .none
-            }
-            var lineStart = 0
-            var contentsEnd = 0
-            text.getEngineLineStart(
-                &lineStart, end: nil, contentsEnd: &contentsEnd,
-                for: NSRange(location: caret, length: 0))
-            let line = text.substring(
-                with: NSRange(location: lineStart, length: contentsEnd - lineStart))
-            let full = NSRange(location: 0, length: (line as NSString).length)
-            guard let match = Self.listContinuationRegex.firstMatch(in: line, range: full),
-                  caret >= lineStart + match.range.length
-            else { return .none }
-            if match.range.length == full.length {
-                return .terminate(NSRange(location: lineStart, length: full.length))
-            }
-            let bullet = (line as NSString).substring(with: match.range(at: 2))
-            let next = Int(bullet.dropLast()).map { "\($0 + 1)." } ?? bullet
-            let indent = (line as NSString).substring(with: match.range(at: 1))
-            let gap = (line as NSString).substring(with: match.range(at: 3))
-            return .continue(indent + next + gap)
-        }
-
-        /// Which line a character offset sits on, counting newlines before it.
-        private func lineNumber(at location: Int, in text: NSString) -> Int {
-            var lineStart = 0
-            text.getEngineLineStart(
-                &lineStart, end: nil, contentsEnd: nil,
-                for: NSRange(location: min(location, text.length), length: 0))
-            return text.substring(to: lineStart).components(separatedBy: "\n").count - 1
-        }
-
         /// Waits for a pause before writing answers back — the fallback for
         /// the cases `textDidChange` rules out of the inline pass, and the
         /// path every `#?` query takes.
         private func scheduleRefresh(of textView: NSTextView) {
-            scheduled?.cancel()
-            scheduled = Task { [weak self, weak textView] in
-                try? await Task.sleep(for: .milliseconds(120))
+            session.schedule { [weak self, weak textView] in
                 guard !Task.isCancelled, let self, let textView else { return }
                 // Never interrupt an in-progress input method composition.
                 guard !textView.hasMarkedText() else {
@@ -602,62 +555,11 @@ struct EditorView: NSViewRepresentable {
             }
         }
 
-        /// The `=>` geometry of the line containing `location`, read from the
-        /// live text, or `nil` if that line has no answer on it yet.
-        ///
-        /// Live, not cached: `answerRegions` is a refresh out of date while the
-        /// user is typing, and acting on stale offsets moves the caret to the
-        /// wrong place.
-        private func answerLine(at location: Int, in textView: NSTextView)
-            -> (arrowStart: Int, afterArrow: Int, contentsEnd: Int)?
-        {
-            let text = textView.string as NSString
-            guard location >= 0, location <= text.length else { return nil }
-
-            var lineStart = 0
-            var contentsEnd = 0
-            text.getEngineLineStart(
-                &lineStart, end: nil, contentsEnd: &contentsEnd,
-                for: NSRange(location: location, length: 0))
-            let body = text.substring(
-                with: NSRange(location: lineStart, length: contentsEnd - lineStart))
-            // Asked of the engine's parser, on this line alone: an arrow
-            // inside a string literal is not one, and `⇒` is.
-            guard let slot = Engine.answerSlots(of: body).first else { return nil }
-
-            let arrowStart = lineStart + slot.arrow
-            let afterArrow = lineStart + slot.start
-            guard contentsEnd > afterArrow else { return nil }
-            return (arrowStart, afterArrow, contentsEnd)
-        }
-
         // MARK: Completions
 
         /// The floating name menu. Owned per coordinator so two windows
         /// never fight over one panel.
         let completionPanel = CompletionPanel()
-
-        /// The identifier being typed at the caret: its range and text, or
-        /// nil when the caret is not at the end of a word.
-        private func wordPrefix(at caret: Int, in text: NSString) -> (NSRange, String)? {
-            guard caret > 0, caret <= text.length else { return nil }
-            let isWord = { (unit: unichar) -> Bool in
-                guard let scalar = Unicode.Scalar(unit) else { return false }
-                let ch = Character(scalar)
-                return ch.isLetter || ch.isNumber || ch == "_"
-            }
-            // Mid-word completion would replace text the author can see to
-            // the right of the caret; only offer at the word's end.
-            if caret < text.length, isWord(text.character(at: caret)) { return nil }
-            var start = caret
-            while start > 0, isWord(text.character(at: start - 1)) {
-                start -= 1
-            }
-            guard start < caret else { return nil }
-            let word = text.substring(with: NSRange(location: start, length: caret - start))
-            guard let first = word.first, first.isLetter || first == "_" else { return nil }
-            return (NSRange(location: start, length: caret - start), word)
-        }
 
         /// Offers names after two typed characters on a code line, values
         /// included, anchored under the word being typed.
@@ -669,13 +571,13 @@ struct EditorView: NSViewRepresentable {
             let caret = textView.selectedRange()
             let text = textView.string as NSString
             guard caret.length == 0,
-                  let (range, word) = wordPrefix(at: caret.location, in: text),
+                  let (range, word) = MarkdownCommands.wordPrefix(at: caret.location, in: text),
                   word.count >= 2
             else {
                 completionPanel.hide()
                 return
             }
-            let line = lineNumber(at: caret.location, in: text)
+            let line = MarkdownCommands.lineNumber(at: caret.location, in: text)
             guard lastLines.indices.contains(line), lastLines[line].kind == .code else {
                 completionPanel.hide()
                 return
@@ -701,7 +603,7 @@ struct EditorView: NSViewRepresentable {
         func accept(_ pick: Completion, in textView: NSTextView) {
             completionPanel.hide()
             let caret = textView.selectedRange()
-            guard let (range, _) = wordPrefix(at: caret.location, in: textView.string as NSString)
+            guard let (range, _) = MarkdownCommands.wordPrefix(at: caret.location, in: textView.string as NSString)
             else { return }
             textView.insertText(pick.name, replacementRange: range)
         }
@@ -716,7 +618,7 @@ struct EditorView: NSViewRepresentable {
                       textView.window?.isKeyWindow == true else { return false }
                 switch command {
                 case .toggleComment:
-                    self.transformSelectedLines(textView) { self.toggledComment($0) }
+                    self.transformSelectedLines(textView) { MarkdownCommands.toggledComment($0) }
                 case .indent:
                     self.transformSelectedLines(textView, selectBlock: false) {
                         $0.isEmpty ? nil : "    " + $0
@@ -736,10 +638,10 @@ struct EditorView: NSViewRepresentable {
                     self.toggleMark(marker, in: textView)
                 case .heading(let level):
                     self.transformSelectedLines(textView) {
-                        self.toggledHeading($0, level: level)
+                        MarkdownCommands.toggledHeading($0, level: level)
                     }
                 case .blockquote:
-                    self.transformSelectedLines(textView) { self.toggledQuote($0) }
+                    self.transformSelectedLines(textView) { MarkdownCommands.toggledQuote($0) }
                 case .insertLink:
                     self.insertLink(in: textView)
                 case .insertDirective(let directive):
@@ -764,15 +666,8 @@ struct EditorView: NSViewRepresentable {
         private func jump(to line: Int, in textView: NSTextView) {
             textView.window?.makeFirstResponder(textView)
             textView.setSelectedRange(
-                NSRange(location: startOfLine(line, in: textView.string as NSString), length: 0))
+                NSRange(location: MarkdownCommands.startOfLine(line, in: textView.string as NSString), length: 0))
             textView.centerSelectionInVisibleArea(nil)
-        }
-
-        /// UTF-16 offset at which line `index` starts. Past the last real
-        /// line — the caret after a trailing newline — it is the text's end.
-        private func startOfLine(_ index: Int, in text: NSString) -> Int {
-            let lines = text.engineLineRanges()
-            return lines.indices.contains(index) ? lines[index].location : text.length
         }
 
         // MARK: Formatting
@@ -850,10 +745,10 @@ struct EditorView: NSViewRepresentable {
         /// directive has one, is left selected for typing over.
         private func insertDirective(_ directive: String, in textView: NSTextView) {
             let text = textView.string as NSString
-            let line = lineNumber(at: textView.selectedRange().location, in: text)
+            let line = MarkdownCommands.lineNumber(at: textView.selectedRange().location, in: text)
             let lines = Engine.lines(of: textView.string)
             let target = lines.indices.contains(line) ? (lines[line].block ?? line) : line
-            let start = startOfLine(target, in: text)
+            let start = MarkdownCommands.startOfLine(target, in: text)
             let targetLine = text.substring(with: text.engineLineRange(for: NSRange(location: start, length: 0)))
             // Indented like the line it lands above; a directive needs the
             // indent to read as a calculation, so prose gets the idiomatic
@@ -872,37 +767,6 @@ struct EditorView: NSViewRepresentable {
                 in: textView, thenSelect: selection)
         }
 
-        /// Sets, switches, or removes a `#` heading prefix. Only unindented
-        /// lines: an indented `#` is a comment, Toggle Comment's territory.
-        /// The same level again takes the heading off; blank lines pass.
-        private func toggledHeading(_ line: String, level: Int) -> String? {
-            guard let first = line.first, first != " ", first != "\t" else { return nil }
-            let existing = line.prefix { $0 == "#" }
-            let rest = line.dropFirst(existing.count).drop { $0 == " " }
-            if existing.count == level { return String(rest) }
-            return String(repeating: "#", count: level) + " " + rest
-        }
-
-        /// Adds or removes a leading `> `, at the very start even on an
-        /// indented line: that is what reads as a quote, and a quoted
-        /// calculation stops computing — which is what quoting is for.
-        private func toggledQuote(_ line: String) -> String? {
-            if line.hasPrefix("> ") { return String(line.dropFirst(2)) }
-            if line.hasPrefix(">") { return String(line.dropFirst(1)) }
-            return line.isEmpty ? nil : "> " + line
-        }
-
-        /// If the line is indented and stays one, comments or uncomments it.
-        /// Unindented lines are left alone: a leading `#` there is a heading.
-        private func toggledComment(_ line: String) -> String? {
-            let indent = String(line.prefix { $0 == " " || $0 == "\t" })
-            guard !indent.isEmpty, indent.count < line.count else { return nil }
-            let rest = String(line.dropFirst(indent.count))
-            if rest.hasPrefix("# ") { return indent + String(rest.dropFirst(2)) }
-            if rest.hasPrefix("#") { return indent + String(rest.dropFirst(1)) }
-            return indent + "# " + rest
-        }
-
         /// Applies a per-line rewrite to every line the selection touches,
         /// as one edit through the undo-registering path. `nil` from the
         /// transform leaves that line untouched. Marking transforms select
@@ -915,49 +779,10 @@ struct EditorView: NSViewRepresentable {
         ) {
             let selection = textView.selectedRange()
             let text = textView.string as NSString
-            let span = text.engineLineRange(for: selection)
-            let block = text.substring(with: span)
-            let endsWithNewline = block.hasSuffix("\n")
-            var lines = block.components(separatedBy: "\n")
-            if endsWithNewline { lines.removeLast() }
-            let rewritten = lines.map { transform($0) ?? $0 }
-            var replacement = rewritten.joined(separator: "\n")
-            if endsWithNewline { replacement.append("\n") }
-            guard replacement != block,
-                  textView.shouldChangeText(in: span, replacementString: replacement)
-            else { return }
-            textView.textStorage?.replaceCharacters(in: span, with: replacement)
-            textView.didChangeText()
-            if selectBlock {
-                let kept = (replacement as NSString).length - (endsWithNewline ? 1 : 0)
-                textView.setSelectedRange(NSRange(location: span.location, length: max(0, kept)))
-            } else {
-                let start = carried(selection.location, span: span, from: lines, to: rewritten)
-                let end = carried(NSMaxRange(selection), span: span, from: lines, to: rewritten)
-                textView.setSelectedRange(NSRange(location: start, length: max(0, end - start)))
-            }
-        }
-
-        /// Where a text offset lands after per-line rewrites: the same
-        /// column relative to the text that moved, so an indent carries the
-        /// caret four columns right, and an outdent that removes the very
-        /// space the caret sat in pins it to the line start.
-        private func carried(
-            _ offset: Int, span: NSRange, from old: [String], to new: [String]
-        ) -> Int {
-            var oldStart = span.location
-            var newStart = span.location
-            for (before, after) in zip(old, new) {
-                let oldLength = (before as NSString).length
-                let newLength = (after as NSString).length
-                if offset <= oldStart + oldLength {
-                    let column = offset - oldStart + newLength - oldLength
-                    return newStart + min(max(column, 0), newLength)
-                }
-                oldStart += oldLength + 1
-                newStart += newLength + 1
-            }
-            return newStart
+            guard let change = MarkdownCommands.transform(
+                text, selection: selection, selectBlock: selectBlock, using: transform
+            ) else { return }
+            replace(change.range, with: change.replacement, in: textView, thenSelect: change.selection)
         }
 
         // MARK: Value scrubbing
@@ -1015,7 +840,7 @@ struct EditorView: NSViewRepresentable {
             let index = textView.characterIndexForInsertion(at: point)
             let text = textView.string as NSString
             guard index >= 0, index < text.length else { return nil }
-            let line = lineNumber(at: index, in: text)
+            let line = MarkdownCommands.lineNumber(at: index, in: text)
             var lineStart = 0
             text.getEngineLineStart(
                 &lineStart, end: nil, contentsEnd: nil,
@@ -1046,12 +871,7 @@ struct EditorView: NSViewRepresentable {
             // The engine ignores whatever follows a `=>`, so the buffer can be
             // handed over as-is; no need to strip the previous answers first.
             let source = textView.string
-            let started = CFAbsoluteTimeGetCurrent()
-            let document = await Task.detached(priority: .userInitiated) {
-                Engine.document(source)
-            }.value
-            evalCost = CFAbsoluteTimeGetCurrent() - started
-            guard !Task.isCancelled else { return }
+            guard let document = await session.evaluate(source) else { return }
             guard textView.string == source, !textView.hasMarkedText() else {
                 scheduleRefresh(of: textView)
                 return
@@ -1066,12 +886,13 @@ struct EditorView: NSViewRepresentable {
         /// keystrokes; anything slower goes through the async `refresh`.
         @discardableResult
         private func refreshAnswers(in textView: NSTextView) -> [LineInfo] {
+            session.invalidate()
             let started = CFAbsoluteTimeGetCurrent()
             let document = Engine.document(textView.string)
             let lines = apply(document, to: textView)
             // The whole pass, splice and styling included: that is what the
             // next keystroke would pay to do this inline again.
-            evalCost = CFAbsoluteTimeGetCurrent() - started
+            session.evalCost = CFAbsoluteTimeGetCurrent() - started
             return lines
         }
 
@@ -1086,57 +907,16 @@ struct EditorView: NSViewRepresentable {
             plotsByLine = Dictionary(
                 document.plots.map { ($0.line, $0) },
                 uniquingKeysWith: { first, _ in first })
-            let lines = Engine.lines(of: textView.string)
-            highlight(textView, lines: lines)
+            let syntax = Engine.syntax(of: textView.string)
+            highlight(textView, syntax: syntax)
             parent.text = textView.string
-            return lines
+            return syntax.lines
         }
 
         /// Replaces the text after each `=>` with its freshly computed answer.
         private func splice(_ answers: [Answer], into textView: NSTextView) {
             guard let storage = textView.textStorage else { return }
-            let text = storage.string as NSString
-            let lines = lineRanges(in: text)
-
-            // Work out every edit first, then apply them back-to-front so that
-            // earlier offsets stay valid as we go.
-            var edits: [(range: NSRange, replacement: String)] = []
-
-            // Deleting the `=>` should take its answer with it, rather than
-            // leaving the digits behind as ordinary text. Only the caret's own
-            // line is considered: that is where an arrow can have just been
-            // deleted, and it sidesteps line numbers shifting underneath us.
-            let caretLine = lineIndex(of: textView.selectedRange().location, in: lines)
-            if let caretLine,
-               let stale = lastAnswerByLine[caretLine],
-               !answers.contains(where: { $0.line == caretLine })
-            {
-                let line = lines[caretLine]
-                let body = text.substring(with: line)
-                if !body.contains("=>"), body.hasSuffix(stale) {
-                    edits.append(
-                        (
-                            NSRange(
-                                location: NSMaxRange(line) - (stale as NSString).length,
-                                length: (stale as NSString).length),
-                            ""
-                        ))
-                }
-            }
-
-            for answer in answers {
-                guard answer.line >= 0, answer.line < lines.count else { continue }
-                let line = lines[answer.line]
-                guard let existing = answer.range(on: line) else { continue }
-                let replacement = answer.replacement
-                if text.substring(with: existing) != replacement {
-                    edits.append((existing, replacement))
-                }
-            }
-            lastAnswerByLine = Dictionary(
-                answers.map { ($0.line, $0.text.isEmpty ? "" : " " + $0.text) },
-                uniquingKeysWith: { first, _ in first })
-
+            let edits = AnswerSplicer.edits(answers, in: storage.string as NSString)
             var selection = textView.selectedRange()
             if !edits.isEmpty {
                 isSplicing = true
@@ -1147,9 +927,9 @@ struct EditorView: NSViewRepresentable {
                 let undo = textView.undoManager
                 undo?.disableUndoRegistration()
                 storage.beginEditing()
-                for edit in edits.sorted(by: { $0.range.location > $1.range.location }) {
+                for edit in edits {
                     storage.replaceCharacters(in: edit.range, with: edit.replacement)
-                    selection = adjust(selection, for: edit)
+                    selection = AnswerSplicer.adjust(selection, for: edit)
                 }
                 storage.endEditing()
 
@@ -1171,7 +951,7 @@ struct EditorView: NSViewRepresentable {
             // below, and against stale offsets it drags the caret backwards by
             // however much the splice shifted the line.
             let updated = storage.string as NSString
-            let freshLines = lineRanges(in: updated)
+            let freshLines = updated.engineLineRanges()
             answerRegions = Answer.regions(of: answers, lines: freshLines)
 
             if !edits.isEmpty {
@@ -1181,48 +961,17 @@ struct EditorView: NSViewRepresentable {
             }
         }
 
-        /// Moves the insertion point to account for one splice.
-        ///
-        /// Three cases, and the boundaries are what make the editor feel right:
-        ///
-        ///  * **At or before the edit** — unchanged. An answer written at the
-        ///    caret therefore appears *after* it: type `1+2=>` and the caret
-        ///    stays put with ` 3` to its right.
-        ///  * **Inside the edit, up to and including its far end** — the offset
-        ///    into the answer is kept, clamped to the new length. This is what
-        ///    turns a backspace into a step left: the character is deleted and
-        ///    written straight back, leaving only the caret moved.
-        ///  * **Past the edit** — shifted by the change in length.
-        private func adjust(_ selection: NSRange, for edit: (range: NSRange, replacement: String))
-            -> NSRange
-        {
-            var selection = selection
-            let start = edit.range.location
-            let end = NSMaxRange(edit.range)
-            let newLength = (edit.replacement as NSString).length
-
-            if selection.location <= start {
-                return selection
-            }
-            if selection.location <= end {
-                selection.location = start + min(selection.location - start, newLength)
-                selection.length = 0
-                return selection
-            }
-            selection.location += newLength - edit.range.length
-            return selection
-        }
-
         /// Applies attributes only — never characters — so undo and the typing
         /// position are untouched. The styling itself lives in `Styling`,
         /// shared with the Quick Look preview; what stays here is the state
         /// only an editor has — the answer regions and the proofing ranges.
-        private func highlight(_ textView: NSTextView, lines: [LineInfo]) {
+        private func highlight(_ textView: NSTextView, syntax: Engine.Syntax) {
+            let lines = syntax.lines
             lastLines = lines
             guard let storage = textView.textStorage else { return }
             storage.beginEditing()
             let checkable = Styling.apply(
-                lines: lines, tokens: Engine.tokens(of: storage.string),
+                lines: lines, tokens: syntax.tokens,
                 to: storage, scale: scale)
 
             // The answers themselves: set back from the text the author wrote,
@@ -1239,7 +988,7 @@ struct EditorView: NSViewRepresentable {
             // vanished plot's spacing vanishes with it.
             if !plotsByLine.isEmpty {
                 let text = storage.string as NSString
-                let lines = lineRanges(in: text)
+                let lines = text.engineLineRanges()
                 for line in plotsByLine.keys where line < lines.count {
                     let style = NSMutableParagraphStyle()
                     style.paragraphSpacing = plotHeight + 2 * Self.plotPadding
@@ -1279,7 +1028,7 @@ struct EditorView: NSViewRepresentable {
             let s = min(max(scale, 0.5), 4)
             Self.chartBaseHeight = min(max(height / s, 100), 640)
             guard let storage = textView.textStorage else { return }
-            let lines = lineRanges(in: storage.string as NSString)
+            let lines = (storage.string as NSString).engineLineRanges()
             storage.beginEditing()
             for line in plotsByLine.keys where line < lines.count {
                 let style = NSMutableParagraphStyle()
@@ -1303,7 +1052,7 @@ struct EditorView: NSViewRepresentable {
             layoutManager.ensureLayout(for: container)
             plotLayoutWidth = textView.bounds.width
             let text = textView.string as NSString
-            let lines = lineRanges(in: text)
+            let lines = text.engineLineRanges()
             var seated: Set<Int> = []
             for (line, plot) in plotsByLine {
                 guard line < lines.count else { continue }
@@ -1367,17 +1116,7 @@ struct EditorView: NSViewRepresentable {
             }
         }
 
-        /// Which line a character offset falls on.
-        private func lineIndex(of location: Int, in lines: [NSRange]) -> Int? {
-            lines.firstIndex { location >= $0.location && location <= NSMaxRange($0) }
-        }
 
-        /// Line ranges excluding terminators, matching how the engine counts
-        /// lines: no trailing empty line after a final newline.
-        private func lineRanges(in text: NSString) -> [NSRange] {
-            // Lines as the engine counts them — see `engineLineRanges`.
-            text.engineLineRanges()
-        }
     }
 }
 #endif

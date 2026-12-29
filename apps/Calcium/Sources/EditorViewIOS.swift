@@ -4,12 +4,7 @@ import UIKit
 
 /// The iOS editing surface: a `UITextView` with the same answers-in-the-text
 /// model as the Mac editor.
-///
-/// The splice logic is deliberately a close port of the Mac coordinator's
-/// rather than a shared abstraction — the two text stacks agree on
-/// `NSTextStorage` but differ everywhere around it, and the Mac path is
-/// verified in use. Keep the two in step by hand until a third platform
-/// forces the refactor.
+/// Both Apple editors share edit planning and scheduling. UIKit owns the native edits.
 struct EditorViewIOS: UIViewRepresentable {
     @Binding var text: String
     var fileURL: URL?
@@ -98,9 +93,8 @@ struct EditorViewIOS: UIViewRepresentable {
         private var parent: EditorViewIOS
         var fileURL: URL?
         private var answerRegions: [(range: NSRange, isError: Bool)] = []
-        private var lastAnswerByLine: [Int: String] = [:]
         private var isSplicing = false
-        private var scheduled: Task<Void, Never>?
+        private let session = EditorSession()
         private var statePersist: Task<Void, Never>?
         /// Sampled plots keyed by the line each belongs below, their chart
         /// views, and the width they were laid out against — the same
@@ -248,29 +242,23 @@ struct EditorViewIOS: UIViewRepresentable {
 
         // MARK: Editing
 
-        /// Half a 60 Hz frame: what one keystroke may cost before answers
-        /// stop being computed inline. Same rule as the Mac coordinator.
-        private static let inlineBudget: TimeInterval = 0.008
-        /// What the last refresh actually cost.
-        private var evalCost: TimeInterval = 0
-
         func textViewDidChange(_ textView: UITextView) {
             guard !isSplicing else { return }
             noteEdit(in: textView)
-            scheduled?.cancel()
+            session.invalidate()
             // Answers land on the keystroke itself, with the same three
             // fallbacks to the pause as the Mac: marked text, an undo or
             // redo replay, and a document that last measured too slow.
             let undo = textView.undoManager
             let undoBusy = (undo?.isUndoing ?? false) || (undo?.isRedoing ?? false)
-            if !undoBusy, textView.markedTextRange == nil, evalCost < Self.inlineBudget {
+            if !undoBusy, textView.markedTextRange == nil, session.canEvaluateInline {
                 refreshAnswers(in: textView)
                 updateCompletions(in: textView)
                 return
             }
             parent.text = textView.text
             // Restyle even while evaluation waits.
-            highlight(textView, lines: Engine.lines(of: textView.text))
+            highlight(textView, syntax: Engine.syntax(of: textView.text))
             scheduleRefresh(of: textView)
             updateCompletions(in: textView)
         }
@@ -288,12 +276,19 @@ struct EditorViewIOS: UIViewRepresentable {
             shouldChangeTextIn range: NSRange,
             replacementText text: String
         ) -> Bool {
-            guard text == "\n", range.length == 0 else { return true }
-            if let line = answerLine(at: range.location, in: textView),
-               range.location >= line.afterArrow,
-               range.location < line.contentsEnd
+            if text.isEmpty, !isSplicing, textView.undoManager?.isUndoing != true,
+               textView.undoManager?.isRedoing != true, textView.markedTextRange == nil,
+               let expanded = AnswerSplicer.deletion(range, in: textView.text, slots: Engine.answerSlots)
             {
-                textView.selectedRange = NSRange(location: line.contentsEnd, length: 0)
+                textView.selectedRange = expanded
+                textView.deleteBackward()
+                return false
+            }
+            guard text == "\n", range.length == 0 else { return true }
+            if let destination = AnswerSplicer.returnDestination(
+                at: range.location, in: textView.text, slots: Engine.answerSlots)
+            {
+                textView.selectedRange = NSRange(location: destination, length: 0)
                 // Through insertText, so the editing pipeline — delegate
                 // calls included — runs as if the key landed there.
                 // Re-entry is finite: the moved caret no longer sits inside
@@ -301,7 +296,10 @@ struct EditorViewIOS: UIViewRepresentable {
                 textView.insertText("\n")
                 return false
             }
-            switch listContinuation(at: range.location, in: textView) {
+            switch MarkdownCommands.listContinuation(
+                at: range.location, in: textView.text as NSString,
+                isProse: { lastLines.indices.contains($0) && lastLines[$0].kind == .prose })
+            {
             case .continue(let marker):
                 textView.insertText("\n" + marker)
                 return false
@@ -318,77 +316,6 @@ struct EditorViewIOS: UIViewRepresentable {
             }
         }
 
-        private enum ListAction {
-            case `continue`(String)
-            case terminate(NSRange)
-            case none
-        }
-
-        private static let listContinuationRegex = try! NSRegularExpression(
-            pattern: "^(\\s*)([-*>]|\\d+\\.)( +)")
-
-        private func listContinuation(at caret: Int, in textView: UITextView) -> ListAction {
-            let text = textView.text as NSString
-            let index = lineNumber(at: caret, in: text)
-            guard lastLines.indices.contains(index), lastLines[index].kind == .prose else {
-                return .none
-            }
-            var lineStart = 0
-            var contentsEnd = 0
-            text.getEngineLineStart(
-                &lineStart, end: nil, contentsEnd: &contentsEnd,
-                for: NSRange(location: caret, length: 0))
-            let line = text.substring(
-                with: NSRange(location: lineStart, length: contentsEnd - lineStart))
-            let full = NSRange(location: 0, length: (line as NSString).length)
-            guard let match = Self.listContinuationRegex.firstMatch(in: line, range: full),
-                  caret >= lineStart + match.range.length
-            else { return .none }
-            if match.range.length == full.length {
-                return .terminate(NSRange(location: lineStart, length: full.length))
-            }
-            let bullet = (line as NSString).substring(with: match.range(at: 2))
-            let next = Int(bullet.dropLast()).map { "\($0 + 1)." } ?? bullet
-            let indent = (line as NSString).substring(with: match.range(at: 1))
-            let gap = (line as NSString).substring(with: match.range(at: 3))
-            return .continue(indent + next + gap)
-        }
-
-        /// Which line a character offset sits on.
-        private func lineNumber(at location: Int, in text: NSString) -> Int {
-            var lineStart = 0
-            text.getEngineLineStart(
-                &lineStart, end: nil, contentsEnd: nil,
-                for: NSRange(location: min(location, text.length), length: 0))
-            return text.substring(to: lineStart).components(separatedBy: "\n").count - 1
-        }
-
-        /// The `=>` geometry of the line containing `location`, read from
-        /// the live text; `nil` if the line has no answer text after its
-        /// arrow. A port of the Mac coordinator's.
-        private func answerLine(at location: Int, in textView: UITextView)
-            -> (arrowStart: Int, afterArrow: Int, contentsEnd: Int)?
-        {
-            let text = textView.text as NSString
-            guard location >= 0, location <= text.length else { return nil }
-
-            var lineStart = 0
-            var contentsEnd = 0
-            text.getEngineLineStart(
-                &lineStart, end: nil, contentsEnd: &contentsEnd,
-                for: NSRange(location: location, length: 0))
-            let body = text.substring(
-                with: NSRange(location: lineStart, length: contentsEnd - lineStart))
-            // Asked of the engine's parser, on this line alone: an arrow
-            // inside a string literal is not one, and `⇒` is.
-            guard let slot = Engine.answerSlots(of: body).first else { return nil }
-
-            let arrowStart = lineStart + slot.arrow
-            let afterArrow = lineStart + slot.start
-            guard contentsEnd > afterArrow else { return nil }
-            return (arrowStart, afterArrow, contentsEnd)
-        }
-
         /// Evaluates off the main thread, then splices and restyles — the
         /// same bargain as the Mac coordinator: a slow document costs late
         /// answers, never a frozen editor. If typing moved the text on while
@@ -396,12 +323,7 @@ struct EditorViewIOS: UIViewRepresentable {
         /// scheduled.
         func refresh(_ textView: UITextView) async {
             let source = textView.text ?? ""
-            let started = CFAbsoluteTimeGetCurrent()
-            let document = await Task.detached(priority: .userInitiated) {
-                Engine.document(source)
-            }.value
-            evalCost = CFAbsoluteTimeGetCurrent() - started
-            guard !Task.isCancelled else { return }
+            guard let document = await session.evaluate(source) else { return }
             guard textView.text == source, textView.markedTextRange == nil else {
                 scheduleRefresh(of: textView)
                 return
@@ -412,9 +334,7 @@ struct EditorViewIOS: UIViewRepresentable {
         /// Waits for a pause before writing answers back — the fallback for
         /// the cases `textViewDidChange` rules out of the inline pass.
         private func scheduleRefresh(of textView: UITextView) {
-            scheduled?.cancel()
-            scheduled = Task { [weak self, weak textView] in
-                try? await Task.sleep(for: .milliseconds(120))
+            session.schedule { [weak self, weak textView] in
                 guard !Task.isCancelled, let self, let textView else { return }
                 // Never interrupt an in-progress input method composition.
                 guard textView.markedTextRange == nil else {
@@ -430,12 +350,13 @@ struct EditorViewIOS: UIViewRepresentable {
         /// can afford this inline. Also the path for direct edits — line
         /// commands, scrubbing — whose splice should land with the edit.
         func refreshAnswers(in textView: UITextView) {
+            session.invalidate()
             let started = CFAbsoluteTimeGetCurrent()
             let document = Engine.document(textView.text)
             apply(document, to: textView)
             // The whole pass, splice and styling included: that is what the
             // next keystroke would pay to do this inline again.
-            evalCost = CFAbsoluteTimeGetCurrent() - started
+            session.evalCost = CFAbsoluteTimeGetCurrent() - started
         }
 
         /// Writes one evaluation into the editor: answers spliced, plots
@@ -447,7 +368,7 @@ struct EditorViewIOS: UIViewRepresentable {
             plotsByLine = Dictionary(
                 document.plots.map { ($0.line, $0) },
                 uniquingKeysWith: { first, _ in first })
-            highlight(textView, lines: Engine.lines(of: textView.text))
+            highlight(textView, syntax: Engine.syntax(of: textView.text))
             parent.text = textView.text
         }
 
@@ -455,50 +376,16 @@ struct EditorViewIOS: UIViewRepresentable {
 
         private func splice(_ answers: [Answer], into textView: UITextView) {
             let storage = textView.textStorage
-            let text = storage.string as NSString
-            let lines = lineRanges(in: text)
-
-            var edits: [(range: NSRange, replacement: String)] = []
-            let caretLine = lineIndex(of: textView.selectedRange.location, in: lines)
-            if let caretLine,
-               let stale = lastAnswerByLine[caretLine],
-               !answers.contains(where: { $0.line == caretLine })
-            {
-                let line = lines[caretLine]
-                let body = text.substring(with: line)
-                if !body.contains("=>"), body.hasSuffix(stale) {
-                    edits.append(
-                        (
-                            NSRange(
-                                location: NSMaxRange(line) - (stale as NSString).length,
-                                length: (stale as NSString).length),
-                            ""
-                        ))
-                }
-            }
-
-            for answer in answers {
-                guard answer.line >= 0, answer.line < lines.count else { continue }
-                let line = lines[answer.line]
-                guard let existing = answer.range(on: line) else { continue }
-                let replacement = answer.replacement
-                if text.substring(with: existing) != replacement {
-                    edits.append((existing, replacement))
-                }
-            }
-            lastAnswerByLine = Dictionary(
-                answers.map { ($0.line, $0.text.isEmpty ? "" : " " + $0.text) },
-                uniquingKeysWith: { first, _ in first })
-
+            let edits = AnswerSplicer.edits(answers, in: storage.string as NSString)
             var selection = textView.selectedRange
             if !edits.isEmpty {
                 isSplicing = true
                 let undo = textView.undoManager
                 undo?.disableUndoRegistration()
                 storage.beginEditing()
-                for edit in edits.sorted(by: { $0.range.location > $1.range.location }) {
+                for edit in edits {
                     storage.replaceCharacters(in: edit.range, with: edit.replacement)
-                    selection = adjust(selection, for: edit)
+                    selection = AnswerSplicer.adjust(selection, for: edit)
                 }
                 storage.endEditing()
                 // UIKit owns this undo manager, and editing the storage
@@ -513,7 +400,7 @@ struct EditorViewIOS: UIViewRepresentable {
             }
 
             let updated = storage.string as NSString
-            let freshLines = lineRanges(in: updated)
+            let freshLines = updated.engineLineRanges()
             answerRegions = Answer.regions(of: answers, lines: freshLines)
 
             if !edits.isEmpty {
@@ -523,25 +410,6 @@ struct EditorViewIOS: UIViewRepresentable {
                 textView.selectedRange = selection
                 isSplicing = false
             }
-        }
-
-        private func adjust(_ selection: NSRange, for edit: (range: NSRange, replacement: String))
-            -> NSRange
-        {
-            var selection = selection
-            let start = edit.range.location
-            let end = NSMaxRange(edit.range)
-            let newLength = (edit.replacement as NSString).length
-            if selection.location <= start {
-                return selection
-            }
-            if selection.location <= end {
-                selection.location = start + min(selection.location - start, newLength)
-                selection.length = 0
-                return selection
-            }
-            selection.location += newLength - edit.range.length
-            return selection
         }
 
         // MARK: Inline Markdown (port of the Mac coordinator's)
@@ -688,7 +556,7 @@ struct EditorViewIOS: UIViewRepresentable {
                 guard textView.isFirstResponder else { return false }
                 switch command {
                 case .toggleComment:
-                    self.transformSelectedLines(textView) { self.toggledComment($0) }
+                    self.transformSelectedLines(textView) { MarkdownCommands.toggledComment($0) }
                 case .indent:
                     self.transformSelectedLines(textView, selectBlock: false) {
                         $0.isEmpty ? nil : "    " + $0
@@ -708,10 +576,10 @@ struct EditorViewIOS: UIViewRepresentable {
                     self.toggleMark(marker, in: textView)
                 case .heading(let level):
                     self.transformSelectedLines(textView) {
-                        self.toggledHeading($0, level: level)
+                        MarkdownCommands.toggledHeading($0, level: level)
                     }
                 case .blockquote:
-                    self.transformSelectedLines(textView) { self.toggledQuote($0) }
+                    self.transformSelectedLines(textView) { MarkdownCommands.toggledQuote($0) }
                 case .insertLink:
                     self.insertLink(in: textView)
                 case .insertDirective(let directive):
@@ -796,10 +664,10 @@ struct EditorViewIOS: UIViewRepresentable {
         /// directive has one, is left selected for typing over.
         private func insertDirective(_ directive: String, in textView: UITextView) {
             let text = textView.text as NSString
-            let line = lineNumber(at: textView.selectedRange.location, in: text)
+            let line = MarkdownCommands.lineNumber(at: textView.selectedRange.location, in: text)
             let lines = Engine.lines(of: textView.text)
             let target = lines.indices.contains(line) ? (lines[line].block ?? line) : line
-            let start = startOfLine(target, in: text)
+            let start = MarkdownCommands.startOfLine(target, in: text)
             let targetLine = text.substring(
                 with: text.engineLineRange(for: NSRange(location: start, length: 0)))
             // Indented like the line it lands above; a directive needs the
@@ -819,90 +687,19 @@ struct EditorViewIOS: UIViewRepresentable {
                 in: textView, thenSelect: selection)
         }
 
-        /// UTF-16 offset at which line `index` starts. Past the last real
-        /// line — the caret after a trailing newline — it is the text's end.
-        private func startOfLine(_ index: Int, in text: NSString) -> Int {
-            let lines = text.engineLineRanges()
-            return lines.indices.contains(index) ? lines[index].location : text.length
-        }
-
-        private func toggledComment(_ line: String) -> String? {
-            let indent = String(line.prefix { $0 == " " || $0 == "\t" })
-            guard !indent.isEmpty, indent.count < line.count else { return nil }
-            let rest = String(line.dropFirst(indent.count))
-            if rest.hasPrefix("# ") { return indent + String(rest.dropFirst(2)) }
-            if rest.hasPrefix("#") { return indent + String(rest.dropFirst(1)) }
-            return indent + "# " + rest
-        }
-
-        /// Sets, switches, or removes a `#` heading prefix. Only unindented
-        /// lines: an indented `#` is a comment, Toggle Comment's territory.
-        /// The same level again takes the heading off; blank lines pass.
-        private func toggledHeading(_ line: String, level: Int) -> String? {
-            guard let first = line.first, first != " ", first != "\t" else { return nil }
-            let existing = line.prefix { $0 == "#" }
-            let rest = line.dropFirst(existing.count).drop { $0 == " " }
-            if existing.count == level { return String(rest) }
-            return String(repeating: "#", count: level) + " " + rest
-        }
-
-        /// Adds or removes a leading `> `, at the very start even on an
-        /// indented line: that is what reads as a quote, and a quoted
-        /// calculation stops computing — which is what quoting is for.
-        private func toggledQuote(_ line: String) -> String? {
-            if line.hasPrefix("> ") { return String(line.dropFirst(2)) }
-            if line.hasPrefix(">") { return String(line.dropFirst(1)) }
-            return line.isEmpty ? nil : "> " + line
-        }
-
         private func transformSelectedLines(
             _ textView: UITextView, selectBlock: Bool = true,
             _ transform: (String) -> String?
         ) {
             let selection = textView.selectedRange
             let text = textView.text as NSString
-            let span = text.engineLineRange(for: selection)
-            let block = text.substring(with: span)
-            let endsWithNewline = block.hasSuffix("\n")
-            var lines = block.components(separatedBy: "\n")
-            if endsWithNewline { lines.removeLast() }
-            let rewritten = lines.map { transform($0) ?? $0 }
-            var replacement = rewritten.joined(separator: "\n")
-            if endsWithNewline { replacement.append("\n") }
-            guard replacement != block else { return }
-            textView.textStorage.replaceCharacters(in: span, with: replacement)
+            guard let change = MarkdownCommands.transform(
+                text, selection: selection, selectBlock: selectBlock, using: transform
+            ) else { return }
+            textView.textStorage.replaceCharacters(in: change.range, with: change.replacement)
             noteEdit(in: textView)
-            if selectBlock {
-                let kept = (replacement as NSString).length - (endsWithNewline ? 1 : 0)
-                textView.selectedRange = NSRange(location: span.location, length: max(0, kept))
-            } else {
-                let start = carried(selection.location, span: span, from: lines, to: rewritten)
-                let end = carried(NSMaxRange(selection), span: span, from: lines, to: rewritten)
-                textView.selectedRange = NSRange(location: start, length: max(0, end - start))
-            }
+            textView.selectedRange = change.selection
             refreshAnswers(in: textView)
-        }
-
-        /// Where a text offset lands after per-line rewrites: the same
-        /// column relative to the text that moved, so an indent carries the
-        /// caret four columns right, and an outdent that removes the very
-        /// space the caret sat in pins it to the line start.
-        private func carried(
-            _ offset: Int, span: NSRange, from old: [String], to new: [String]
-        ) -> Int {
-            var oldStart = span.location
-            var newStart = span.location
-            for (before, after) in zip(old, new) {
-                let oldLength = (before as NSString).length
-                let newLength = (after as NSString).length
-                if offset <= oldStart + oldLength {
-                    let column = offset - oldStart + newLength - oldLength
-                    return newStart + min(max(column, 0), newLength)
-                }
-                oldStart += oldLength + 1
-                newStart += newLength + 1
-            }
-            return newStart
         }
 
         // MARK: Completions
@@ -912,24 +709,6 @@ struct EditorViewIOS: UIViewRepresentable {
         #if !os(visionOS)
         weak var keypad: KeypadAccessory?
         #endif
-
-        private func wordPrefix(at caret: Int, in text: NSString) -> (NSRange, String)? {
-            guard caret > 0, caret <= text.length else { return nil }
-            let isWord = { (unit: unichar) -> Bool in
-                guard let scalar = Unicode.Scalar(unit) else { return false }
-                let ch = Character(scalar)
-                return ch.isLetter || ch.isNumber || ch == "_"
-            }
-            if caret < text.length, isWord(text.character(at: caret)) { return nil }
-            var start = caret
-            while start > 0, isWord(text.character(at: start - 1)) {
-                start -= 1
-            }
-            guard start < caret else { return nil }
-            let word = text.substring(with: NSRange(location: start, length: caret - start))
-            guard let first = word.first, first.isLetter || first == "_" else { return nil }
-            return (NSRange(location: start, length: caret - start), word)
-        }
 
         func updateCompletions(in textView: UITextView) {
             #if !os(visionOS)
@@ -941,13 +720,13 @@ struct EditorViewIOS: UIViewRepresentable {
             let caret = textView.selectedRange
             let text = textView.text as NSString
             guard caret.length == 0,
-                  let (_, word) = wordPrefix(at: caret.location, in: text),
+                  let (_, word) = MarkdownCommands.wordPrefix(at: caret.location, in: text),
                   word.count >= 2
             else {
                 keypad.showSuggestions([])
                 return
             }
-            let line = lineNumber(at: caret.location, in: text)
+            let line = MarkdownCommands.lineNumber(at: caret.location, in: text)
             guard lastLines.indices.contains(line), lastLines[line].kind == .code else {
                 keypad.showSuggestions([])
                 return
@@ -960,7 +739,7 @@ struct EditorViewIOS: UIViewRepresentable {
 
         func accept(_ pick: Completion, in textView: UITextView) {
             let caret = textView.selectedRange
-            guard let (range, _) = wordPrefix(at: caret.location, in: textView.text as NSString)
+            guard let (range, _) = MarkdownCommands.wordPrefix(at: caret.location, in: textView.text as NSString)
             else { return }
             textView.selectedRange = range
             textView.insertText(pick.name)
@@ -968,7 +747,8 @@ struct EditorViewIOS: UIViewRepresentable {
 
         // MARK: Highlighting
 
-        private func highlight(_ textView: UITextView, lines: [LineInfo]) {
+        private func highlight(_ textView: UITextView, syntax: Engine.Syntax) {
+            let lines = syntax.lines
             lastLines = lines
             let storage = textView.textStorage
             let whole = NSRange(location: 0, length: storage.length)
@@ -981,7 +761,7 @@ struct EditorViewIOS: UIViewRepresentable {
                 ], range: whole)
 
             let text = storage.string as NSString
-            let tokenLines = Engine.tokens(of: storage.string)
+            let tokenLines = syntax.tokens
             var index = 0
             text.enumerateEngineLines {
                 lineRange in
@@ -1053,7 +833,7 @@ struct EditorViewIOS: UIViewRepresentable {
             // own line. The wholesale attribute reset above clears a
             // vanished plot's spacing with it.
             if !plotsByLine.isEmpty {
-                let lineList = lineRanges(in: storage.string as NSString)
+                let lineList = (storage.string as NSString).engineLineRanges()
                 for line in plotsByLine.keys where line < lineList.count {
                     let style = NSMutableParagraphStyle()
                     style.paragraphSpacing = Self.plotHeight + 2 * Self.plotPadding
@@ -1079,7 +859,7 @@ struct EditorViewIOS: UIViewRepresentable {
             textView.layoutManager.ensureLayout(for: textView.textContainer)
             plotLayoutWidth = textView.bounds.width
             let text = textView.text as NSString
-            let lines = lineRanges(in: text)
+            let lines = text.engineLineRanges()
             var seated: Set<Int> = []
             for (line, plot) in plotsByLine {
                 guard line < lines.count else { continue }
@@ -1135,16 +915,7 @@ struct EditorViewIOS: UIViewRepresentable {
             }
         }
 
-        // MARK: Line geometry
 
-        private func lineRanges(in text: NSString) -> [NSRange] {
-            // Lines as the engine counts them — see `engineLineRanges`.
-            text.engineLineRanges()
-        }
-
-        private func lineIndex(of location: Int, in lines: [NSRange]) -> Int? {
-            lines.firstIndex { location >= $0.location && location <= NSMaxRange($0) }
-        }
     }
 }
 
