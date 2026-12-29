@@ -171,7 +171,7 @@ pub(super) fn expand_if_it_collapses(factors: &[Expr], widest: usize) -> Option<
 
 fn add_power(powers: &mut HashMap<Expr, Expr>, base: Expr, exponent: Expr) {
     use std::collections::hash_map::Entry;
-    match powers.entry(base) {
+    match powers.entry(collected(base)) {
         Entry::Occupied(mut entry) => {
             let total = simplify(&Expr::add(vec![entry.get().clone(), exponent]));
             entry.insert(total);

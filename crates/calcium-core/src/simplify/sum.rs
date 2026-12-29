@@ -121,7 +121,7 @@ pub(super) fn simplify_sum(terms: &[Expr]) -> Expr {
             constant = constant.add(&coefficient);
             continue;
         }
-        let total = buckets.entry(rest).or_insert_with(Num::zero);
+        let total = buckets.entry(collected(rest)).or_insert_with(Num::zero);
         *total = total.add(&coefficient);
     }
 

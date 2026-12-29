@@ -687,13 +687,17 @@ fn write_product(out: &mut String, factors: &[Expr], fmt: &NumFormat) {
         } else {
             body.push_str(&text);
             if !numerator.is_empty() {
-                let tight = matches!(&numerator[0], Expr::Var(name)
+                // `2i`, but `Infinity*i`: a word runs into what follows it.
+                let word = coefficient.as_num().is_some_and(|n| !n.is_finite_number());
+                let symbol = matches!(&numerator[0], Expr::Var(name)
                     if is_tight_symbol(currency_symbol(name).unwrap_or(name)));
+                let tight = symbol && !word;
                 // A half power prints as `sqrt(x)`, which reads as a call and
                 // wants a `*`, not a space.
                 let is_sqrt = matches!(&numerator[0], Expr::Pow(_, exp)
                     if exp.as_num().map(|e| e.eq_num(&Num::ratio(1, 2))).unwrap_or(false));
-                let simple = !is_sqrt && matches!(&numerator[0], Expr::Var(_) | Expr::Pow(..));
+                let simple =
+                    !(is_sqrt || symbol) && matches!(&numerator[0], Expr::Var(_) | Expr::Pow(..));
                 if tight {
                     // no separator
                 } else if simple {
@@ -712,10 +716,14 @@ fn write_product(out: &mut String, factors: &[Expr], fmt: &NumFormat) {
         write_expr(&mut body, factor, Prec::Mul, fmt);
     }
 
+    // `sqrt(5 y)*sqrt(s)` opens with a factor that says how much.
+    let opens_with_root = matches!(numerator.first(), Some(Expr::Pow(base, exp))
+        if exp.as_num().is_some_and(|e| e.eq_num(&Num::ratio(1, 2))) && !mentions_unit(base, fmt));
     if body.is_empty() {
         body.push('1');
     } else if coefficient.is_none()
         && names_a_unit
+        && !opens_with_root
         && !numerator.iter().any(|f| matches!(f, Expr::Range(..)))
     {
         // A quantity of exactly one still has a magnitude, and dropping it

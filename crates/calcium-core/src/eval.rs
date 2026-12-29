@@ -31,14 +31,14 @@ pub(crate) use context::{DEPTH_ERROR, FUEL_ERROR, fuel_is_dry, spend_fuel};
 use context::{MAX_CALLS, MAX_DEPTH};
 pub(crate) use uncertainty::is_bare;
 pub use uncertainty::{PmSource, PmState};
-use uncertainty::{Stands, marker_name, own_entry, strip_sig};
+use uncertainty::{Stands, marker_name, own_entry};
 
 use crate::builtins;
 use crate::format::{render, render_with};
 use crate::lexer::Radix;
 use crate::num::{Num, NumFormat};
 use crate::parser::parse_line;
-use crate::simplify::{simplify, split_coefficient, uncertainty_of, uncertainty_sides};
+use crate::simplify::{simplify, split_coefficient, strip_sig, uncertainty_of, uncertainty_sides};
 use std::collections::HashMap;
 
 #[derive(Clone, Debug)]

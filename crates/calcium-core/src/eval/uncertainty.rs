@@ -99,14 +99,6 @@ pub(super) fn own_entry(key: &str, ctx: &mut Ctx) -> bool {
     true
 }
 
-/// Replaces every sig-figs number tag with plain decimal, recursively.
-pub(super) fn strip_sig(expr: &Expr) -> Expr {
-    match expr {
-        Expr::Num(value, Radix::Sig(_)) => Expr::Num(value.clone(), Radix::Dec),
-        _ => expr.map_children(strip_sig),
-    }
-}
-
 /// A value cut off at its uncertainty's leading digit: 6.2199 with sigma
 /// 0.17 rounds to 6.2. Requires both to be quantities of the same thing.
 fn round_to_sigma(centre: &Expr, sigma: &Expr) -> Option<Expr> {
@@ -231,32 +223,26 @@ impl Env {
                 };
                 let falls = split_coefficient(&slope).0.is_negative();
                 let (rise, fall) = if falls { (down, up) } else { (up, down) };
-                for (side, squares) in [(rise, &mut over), (fall, &mut under)] {
+                for (side, parts) in [(rise, &mut over), (fall, &mut under)] {
                     let contribution = simplify(&Expr::mul(vec![slope.clone(), side]));
                     if !contribution.is_zero() {
-                        squares.push(Expr::Pow(Box::new(contribution), Box::new(Expr::num(2))));
+                        parts.push(contribution);
                     }
                 }
             }
             if over.is_empty() && under.is_empty() {
                 return centre;
             }
-            let root = |squares: Vec<Expr>| {
-                if squares.is_empty() {
-                    return Expr::num(0);
-                }
-                self.eval(&Expr::Pow(
-                    Box::new(Expr::add(squares)),
-                    Box::new(Expr::Num(Num::ratio(1, 2), Radix::Dec)),
-                ))
-            };
             return Expr::PlusMinus(
                 Box::new(centre),
-                Box::new(uncertainty_of(root(over), root(under))),
+                Box::new(uncertainty_of(
+                    self.in_quadrature(over),
+                    self.in_quadrature(under),
+                )),
             );
         }
 
-        let mut squares = Vec::new();
+        let mut contributions = Vec::new();
         let mut explicit = false;
         for (marker, source) in &table {
             let slope = builtins::differentiate(symbolic, marker);
@@ -265,16 +251,13 @@ impl Env {
                 continue;
             }
             explicit |= !source.implied;
-            squares.push(Expr::Pow(Box::new(contribution), Box::new(Expr::num(2))));
+            contributions.push(contribution);
         }
         // Every derivative vanished: the uncertainty cancelled out exactly.
-        if squares.is_empty() {
+        if contributions.is_empty() {
             return centre;
         }
-        let sigma = self.eval(&Expr::Pow(
-            Box::new(Expr::add(squares)),
-            Box::new(Expr::Num(Num::ratio(1, 2), Radix::Dec)),
-        ));
+        let sigma = self.in_quadrature(contributions);
         // Purely implied uncertainty — significant figures, no written `±` —
         // displays as a plain number cut where the digits stop meaning
         // anything, which is what sig-figs arithmetic is.
@@ -284,6 +267,46 @@ impl Env {
             }
         }
         Expr::PlusMinus(Box::new(centre), Box::new(sigma))
+    }
+
+    /// Independent contributions to one uncertainty, summed as the root of
+    /// their squares.
+    ///
+    /// What they all share comes out first, so that `±` works for a name
+    /// that is no declared unit, as in `5 apples ± 1 apples`: the root of
+    /// `4 apples^2` stays a root, since any symbol may be negative, but a
+    /// symbol that is the measure of every part is the measure of the sum.
+    fn in_quadrature(&self, contributions: Vec<Expr>) -> Expr {
+        let split: Vec<(Num, Vec<Expr>)> = contributions
+            .iter()
+            .map(|part| match split_coefficient(part) {
+                (size, Expr::Mul(factors)) => (size, factors),
+                (size, Expr::Num(..)) => (size, Vec::new()),
+                (size, other) => (size, vec![other]),
+            })
+            .collect();
+        let Some((_, first)) = split.first() else {
+            return Expr::num(0);
+        };
+        // A sum has a sign of its own, so it stays under the root.
+        let shared: Vec<Expr> = first
+            .iter()
+            .filter(|factor| !matches!(factor, Expr::Add(_)))
+            .filter(|factor| split.iter().all(|(_, factors)| factors.contains(factor)))
+            .cloned()
+            .collect();
+        let squares = split.into_iter().map(|(size, factors)| {
+            let mut own = vec![Expr::Num(size, Radix::Dec)];
+            own.extend(factors.into_iter().filter(|f| !shared.contains(f)));
+            Expr::Pow(Box::new(Expr::mul(own)), Box::new(Expr::num(2)))
+        });
+        let root = Expr::Pow(
+            Box::new(Expr::add(squares.collect())),
+            Box::new(Expr::Num(Num::ratio(1, 2), Radix::Dec)),
+        );
+        let mut sigma = vec![root];
+        sigma.extend(shared);
+        self.eval(&Expr::mul(sigma))
     }
 
     /// Whether the expression, or any definition reachable from it, carries

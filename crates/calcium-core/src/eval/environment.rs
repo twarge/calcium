@@ -260,30 +260,7 @@ impl Env {
     /// Unit scales are positive. A fractional power can be distributed
     /// over them even though arbitrary symbolic factors may be complex.
     pub(crate) fn quantity_power(&self, base: &Expr, exp: &Expr) -> Option<Expr> {
-        let power = exp.as_num()?;
-        if power.is_integer() || !matches!(base, Expr::Mul(_) | Expr::Pow(..)) {
-            return None;
-        }
-        let (value, units) = crate::simplify::split_coefficient(base);
-        if value.is_negative() || !self.is_pure_units(&units) {
-            return None;
-        }
-        let mut result = vec![Expr::Num(value.pow(power), Radix::Dec)];
-        let factors = match &units {
-            Expr::Mul(items) => items.as_slice(),
-            other => std::slice::from_ref(other),
-        };
-        for factor in factors {
-            let (unit, exponent) = match factor {
-                Expr::Pow(unit, e) => (unit.as_ref(), e.as_num()?.mul(power)),
-                other => (other, power.clone()),
-            };
-            result.push(Expr::Pow(
-                Box::new(unit.clone()),
-                Box::new(Expr::Num(exponent, Radix::Dec)),
-            ));
-        }
-        Some(simplify(&Expr::mul(result)))
+        crate::simplify::split_root(base, exp.as_num()?, |factor| self.is_pure_units(factor))
     }
 
     pub(crate) fn is_pure_units(&self, expr: &Expr) -> bool {

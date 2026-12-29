@@ -261,8 +261,10 @@ when it lays out equations.
 The simplifier collects terms by structural equality. Display precision only
 affects rendering. Indeterminate numeric operations such as `0/0`,
 `0 * Infinity` and `Infinity/Infinity` yield `NaN`. Principal roots of unknown
-symbols stay symbolic. Known unit scales are positive, so the evaluator can
-simplify expressions such as `sqrt(4 m^2)`.
+symbols stay symbolic. What is known never to be negative comes out of a root:
+numbers, absolute values, intervals, and unit scales, which the evaluator
+knows. `sqrt(4 m^2)` is `2 m`, `sqrt(4x)` is `2*sqrt(x)`, and `sqrt(x^2)`
+stays as it is.
 
 ### Engine modules
 

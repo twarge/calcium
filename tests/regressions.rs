@@ -23,6 +23,65 @@ fn powers_respect_domains() {
     assert_eq!(answer("(-2..3)^3"), "-8..27");
     assert_eq!(answer("(-2..-1)^-2"), "0.25..1");
     assert_eq!(answer("(-1..1)^-1"), "1/(-1..1)");
+    for infinite in ["sqrt(-Infinity)", "sqrt(-1/0)"] {
+        assert_eq!(answer(infinite), "Infinity*i");
+    }
+    assert_eq!(answer("(-1/0)^3"), "-Infinity");
+}
+
+#[test]
+fn roots_give_up_what_is_never_negative() {
+    for (expr, root) in [
+        ("sqrt(4x)", "2*sqrt(x)"),
+        ("sqrt(-4x)", "2*sqrt(-x)"),
+        ("sqrt(2x)", "sqrt(2 x)"),
+        ("sqrt(9 m^2*x^2)", "3 m*sqrt(x^2)"),
+        ("sqrt(-4 m^2)", "2i*m"),
+        ("(-8 m^3)^(1/3)", "(-8 m^3)^0.3333"),
+        ("sqrt((1..4) m^2) in cm", "(100..200)*cm"),
+        ("sqrt((-1..4) m^2)", "sqrt(-1..4)*m"),
+        ("sqrt(5 s*y)", "sqrt(5 y)*sqrt(s)"),
+        ("sqrt((9 ± 1) m^2) in cm", "(300 ± 17) cm"),
+        ("|[3 m, 4 m]|", "5*|m|"),
+        ("|[2a, 0]|", "2*|a|"),
+        ("|[a, b]|", "sqrt(|a|^2 + |b|^2)"),
+    ] {
+        assert_eq!(answer(expr), root, "{expr}");
+    }
+    // Exact where the root is not, so that squaring it gives it back.
+    assert_eq!(answer("sqrt(2x)^2 == 2x"), "true");
+}
+
+#[test]
+fn decimal_exponents_collect_however_they_are_written() {
+    assert_eq!(answer("x^1.5 + x*x^0.5"), "2 x^1.5");
+    assert_eq!(answer("der(x^2.5, x) - 2.5*x^1.5"), "0");
+    assert_eq!(answer("x^1.5 == x*x^0.5"), "true");
+    assert_eq!(answer("x^2.0 + x^2"), "2 x^2");
+    assert_eq!(answer("h(1.5) - h(3/2)"), "0");
+}
+
+#[test]
+fn uncertainty_needs_no_declared_unit() {
+    let source = "    cost = 5 apples ± 1 apples
+    2*cost =>
+    3 hr * (25 gadgets/hr ± 5 gadgets/hr) =>
+    (5 widgets ± 0.1 widgets)*(3 widgets ± 0.1 widgets) =>
+    4 apples ±[+1 apples, -2 apples] =>";
+    let answers: Vec<String> = doc::evaluate(source)
+        .answers
+        .into_iter()
+        .map(|answer| answer.text)
+        .collect();
+    assert_eq!(
+        answers,
+        [
+            "(10 ± 2) apples",
+            "(75 ± 15) gadgets",
+            "(15 ± 0.58) widgets^2",
+            "(4 ±[+1, -2]) apples",
+        ]
+    );
 }
 
 #[test]
@@ -86,6 +145,17 @@ fn simplifying_then_substituting_agrees_with_direct_evaluation() {
             env.define("x", None, Expr::num(x));
             env.define("y", None, Expr::num(-2));
             assert_eq!(env.eval(&symbolic), env.eval(&original), "{input}, x={x}");
+        }
+    }
+    // The same for what a root gives up, to the last bit of a float.
+    for input in ["sqrt(4*x*y)", "sqrt(-9*x)", "sqrt(4*x^2)", "sqrt(5*x*|y|)"] {
+        let symbolic = answer(input);
+        for x in [-3, -1, 2, 5] {
+            let at = |expr: &str| {
+                let source = format!("    x = {x}\n    y = -2\n    {expr} =>");
+                doc::evaluate(&source).answers[0].text.clone()
+            };
+            assert_eq!(at(&symbolic), at(input), "{input}, x={x}");
         }
     }
 }

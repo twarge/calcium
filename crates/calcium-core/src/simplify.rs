@@ -17,6 +17,7 @@ mod sum;
 use crate::ast::*;
 use interval::{as_interval, interval, interval_product, interval_sum, max_num};
 use power::simplify_power;
+pub(crate) use power::split_root;
 use product::{expand_if_it_collapses, reduce_imaginary, simplify_product};
 pub use product::{matmul, transpose};
 use sum::simplify_sum;
@@ -120,6 +121,25 @@ fn negate_cmp(op: CmpOp) -> CmpOp {
         CmpOp::Le => CmpOp::Gt,
         CmpOp::Eq => CmpOp::Ne,
         CmpOp::Ne => CmpOp::Eq,
+    }
+}
+
+/// A term as a key to collect by. How a literal was written says nothing of
+/// what it is: `g(1.5)` is the same term as `g(3/2)`.
+fn collected(term: Expr) -> Expr {
+    let tagged = |part: &Expr| matches!(part, Expr::Num(_, Radix::Sig(_)));
+    if term.find(&tagged).is_some() {
+        strip_sig(&term)
+    } else {
+        term
+    }
+}
+
+/// Replaces every sig-figs number tag with plain decimal, recursively.
+pub(crate) fn strip_sig(expr: &Expr) -> Expr {
+    match expr {
+        Expr::Num(value, Radix::Sig(_)) => Expr::Num(value.clone(), Radix::Dec),
+        _ => expr.map_children(strip_sig),
     }
 }
 
