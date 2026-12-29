@@ -253,6 +253,84 @@ fn redefinitions_are_marked_where_they_happen() {
 }
 
 #[test]
+fn overwriting_a_built_in_unit_is_marked_with_any_prefix() {
+    for name in ["m", "s", "km", "kPa", "ms", "GB", "kilometers", "µm", "pi"] {
+        let info = line_info(&format!("    {name} = 3"));
+        assert_eq!(
+            info[0].redefines,
+            Some((4, name.encode_utf16().count())),
+            "{name}"
+        );
+        assert!(info[0].overwrites.is_some(), "{name}");
+    }
+    // Not units, however they begin.
+    for name in ["mass", "kapples", "peg", "speed", "cost"] {
+        assert_eq!(
+            line_info(&format!("    {name} = 3"))[0].redefines,
+            None,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn an_overwritten_unit_is_named_in_full() {
+    let env = Env::with_prelude();
+    for (name, word) in [
+        ("m", "meter"),
+        ("s", "second"),
+        ("T", "tesla"),
+        ("ft", "foot"),
+        ("feet", "foot"),
+        ("lb", "pound"),
+        ("hr", "hour"),
+        ("hp", "horsepower"),
+        ("degC", "celsius"),
+        ("metres", "meter"),
+        ("gamma", "nanotesla"),
+        ("km", "kilometer"),
+        ("kilometers", "kilometer"),
+        ("kPa", "kilopascal"),
+        ("µm", "micrometer"),
+        ("kΩ", "kiloohm"),
+        ("pin", "picoinch"),
+        ("h", "planck constant"),
+    ] {
+        assert_eq!(env.spelled_out(name).as_deref(), Some(word), "{name}");
+    }
+    // Words already, or with no other word in the prelude.
+    for name in [
+        "meter",
+        "ohm",
+        "inch",
+        "hour",
+        "kilometer",
+        "mph",
+        "pi",
+        "kg",
+        "mass",
+    ] {
+        assert_eq!(env.spelled_out(name), None, "{name}");
+    }
+
+    // Only the line that takes the unit away says so.
+    let info = line_info("    m = 2 kg\n    m = 3 kg\n    e = 1\n    span = 2 m");
+    assert_eq!(
+        info[0].overwrites.as_deref(),
+        Some("“m” no longer means meter below this line")
+    );
+    assert!(info[1].redefines.is_some() && info[1].overwrites.is_none());
+    assert_eq!(
+        info[2].overwrites.as_deref(),
+        Some("“e” no longer has its built-in value below this line")
+    );
+    assert_eq!(
+        info[3].overwrites.as_deref(),
+        Some("“span” is no longer the built-in unit below this line")
+    );
+}
+
+#[test]
 fn comments_are_found_on_calculations_only() {
     let source = [
         "    I = 3/2 # nuclear spin",

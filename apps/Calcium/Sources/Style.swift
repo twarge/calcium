@@ -93,15 +93,19 @@ enum Styling {
             // the built-in table (`T = 125 degC` over the tesla) or an
             // earlier definition is legal and often deliberate, but it is
             // the kind of thing worth noticing out of the corner of an eye.
+            // Losing a built-in is the one that surprises: its line is solid
+            // and says on hover what was lost.
             if let mark = line?.redefines, mark.count == 2 {
                 let range = NSRange(location: lineRange.location + mark[0], length: mark[1])
                 if NSMaxRange(range) <= storage.length {
+                    let note = line?.overwrites
                     storage.addAttributes(
                         [
                             .underlineStyle: NSUnderlineStyle.thick
-                                .union(.patternDot).rawValue,
+                                .union(note == nil ? .patternDot : []).rawValue,
                             .underlineColor: NSColor.systemOrange,
                         ], range: range)
+                    if let note { storage.addAttribute(.toolTip, value: note, range: range) }
                 }
             }
             // A trailing `#` comment, from wherever the engine says it

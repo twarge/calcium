@@ -297,6 +297,10 @@ fn lines_json(parsed: &doc::ParsedDocument<'_>) -> String {
         if let Some((offset, length)) = line.redefines {
             json.push_str(&format!(",\"redefines\":[{offset},{length}]"));
         }
+        if let Some(note) = &line.overwrites {
+            json.push_str(",\"overwrites\":");
+            write_json_string(&mut json, note);
+        }
         if let Some(start) = line.block_start {
             json.push_str(",\"block\":");
             json.push_str(&start.to_string());
@@ -584,7 +588,8 @@ mod tests {
         assert_eq!(
             json,
             "[{\"kind\":\"heading\",\"level\":1},\
-              {\"kind\":\"code\",\"comment\":13,\"redefines\":[0,1]},\
+              {\"kind\":\"code\",\"comment\":13,\"redefines\":[0,1],\
+               \"overwrites\":\"“T” no longer means tesla below this line\"},\
               {\"kind\":\"prose\"}]"
         );
     }

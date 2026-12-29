@@ -46,8 +46,10 @@ char *calcium_plots(const char *source);
 
 /// How each line reads, one object per source line; `kind` is "heading",
 /// "code", "prose" or "raw" (inside a fence), the other keys are optional
-/// and offsets are UTF-16:
+/// and offsets are UTF-16. `overwrites` is a sentence for the reader, there
+/// when the redefined name was Calcium's own:
 /// [{"kind":"heading","level":2}, {"kind":"prose"},
+///  {"kind":"code","redefines":[0,1],"overwrites":"“m” no longer means ..."},
 ///  {"kind":"code","comment":12,"query":20,"redefines":[4,5],"block":3}, ...]
 char *calcium_line_kinds(const char *source);
 

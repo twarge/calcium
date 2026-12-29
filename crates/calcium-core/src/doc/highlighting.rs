@@ -1,17 +1,20 @@
 use super::*;
 
 /// How a source line reads, and where its comment starts if it has one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LineInfo {
     pub kind: BlockKind,
     /// UTF-16 offset of a trailing `#` comment within the line.
     pub comment: Option<usize>,
     /// UTF-16 offset of a `#?` autocomplete request.
     pub query: Option<usize>,
-    /// UTF-16 offset and length of a name this line *re*defines — one that
-    /// the prelude already provides, or that the document defined earlier.
+    /// UTF-16 offset and length of a name this line *re*defines — a unit or
+    /// constant of Calcium's, or one that the document defined earlier.
     /// The tesla incident is why an editor wants to mark these.
     pub redefines: Option<(usize, usize)>,
+    /// When that name was Calcium's own until this line, a sentence saying
+    /// what the document can no longer write with it.
+    pub overwrites: Option<String>,
     /// Heading depth, for headings: the number of leading `#`, capped at 6.
     pub heading_level: Option<u8>,
     /// For a continuation line, the line its block starts on. A block's lines
@@ -46,6 +49,7 @@ pub(super) fn describe_lines(parsed: &ParsedDocument<'_>) -> Vec<LineInfo> {
                     _ => None,
                 },
                 redefines: None,
+                overwrites: None,
                 heading_level: match kind {
                     BlockKind::Heading => Some(
                         line.trim_start()
@@ -62,7 +66,8 @@ pub(super) fn describe_lines(parsed: &ParsedDocument<'_>) -> Vec<LineInfo> {
         .collect();
 
     // Second pass for redefinitions, which need document order: a name is a
-    // redefinition if the prelude provides it or an earlier block defined it.
+    // redefinition if it is Calcium's own, prefixed units such as `km`
+    // included, or an earlier block defined it.
     let env = Env::with_prelude();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     let lines: Vec<&str> = source.lines().collect();
@@ -96,8 +101,8 @@ pub(super) fn describe_lines(parsed: &ParsedDocument<'_>) -> Vec<LineInfo> {
                 Stmt::SumDefine { name } => name.clone(),
                 _ => continue,
             };
-            let already = seen.contains(&name) || env.prelude_defines(&name);
-            if already {
+            let builtin = !seen.contains(&name) && crate::host::is_builtin(&env, &name);
+            if builtin || seen.contains(&name) {
                 // The name sits on the block's first line, textually before
                 // its `=`; the first occurrence is the definition site.
                 if let Some(line) = lines.get(block.line) {
@@ -106,6 +111,7 @@ pub(super) fn describe_lines(parsed: &ParsedDocument<'_>) -> Vec<LineInfo> {
                         let length = name.encode_utf16().count();
                         if let Some(slot) = infos.get_mut(block.line) {
                             slot.redefines = Some((offset, length));
+                            slot.overwrites = builtin.then(|| overwritten(&env, &name));
                         }
                     }
                 }
@@ -114,6 +120,16 @@ pub(super) fn describe_lines(parsed: &ParsedDocument<'_>) -> Vec<LineInfo> {
         }
     }
     infos
+}
+
+fn overwritten(env: &Env, name: &str) -> String {
+    match env.spelled_out(name) {
+        Some(word) => format!("“{name}” no longer means {word} below this line"),
+        None if env.is_unit_name(name) => {
+            format!("“{name}” is no longer the built-in unit below this line")
+        }
+        None => format!("“{name}” no longer has its built-in value below this line"),
+    }
 }
 
 /// How each source line reads, one entry per line.

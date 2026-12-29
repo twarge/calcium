@@ -274,6 +274,50 @@ impl Env {
         }
     }
 
+    /// The word for a prelude name that is not one already: `meter` for `m`,
+    /// `kilopascal` for `kPa`, `planck constant` for `h`.
+    ///
+    /// The prelude says it itself. A symbol and its word are definitions of
+    /// one another, `meter = m` or `min = minute`, whichever comes first.
+    pub fn spelled_out(&self, name: &str) -> Option<String> {
+        self.word_for(name)
+            .filter(|word| word.to_lowercase() != name.to_lowercase())
+    }
+
+    fn word_for(&self, name: &str) -> Option<String> {
+        let alias = |def: &Def| match &def.body {
+            Expr::Var(of) if def.params.is_none() => Some(of.clone()),
+            _ => None,
+        };
+        let Some(def) = self.prelude.get(name) else {
+            // Prefixed: the prefix's own word, then the unit's.
+            let (power, unit) = SI_PREFIXES.iter().find_map(|(prefix, power)| {
+                let unit = name.strip_prefix(prefix)?;
+                self.prelude.get(unit)?.is_unit.then_some((power, unit))
+            })?;
+            let (prefix, _) = SI_PREFIXES
+                .iter()
+                .find(|(prefix, other)| other == power && prefix.chars().count() > 2)?;
+            let unit = self.word_for(unit).unwrap_or_else(|| unit.to_string());
+            return Some(format!("{prefix}{}", unit.to_lowercase()));
+        };
+        // Only a symbol needs a word, and its plural is not one.
+        let length = name.chars().count();
+        if length <= 4 {
+            let word = self.order.iter().find(|word| {
+                word.chars().count() > length
+                    && !matches!(word.strip_prefix(name), Some("s" | "es"))
+                    && self.prelude.get(*word).and_then(alias).as_deref() == Some(name)
+            });
+            if word.is_some() {
+                return word.cloned();
+            }
+        }
+        let of = alias(def).filter(|of| of != name)?;
+        self.word_for(&of)
+            .or_else(|| (of.chars().count() > length).then_some(of))
+    }
+
     /// Whether the prelude defines `name`, regardless of document shadowing.
     pub fn prelude_defines(&self, name: &str) -> bool {
         self.prelude.contains_key(name)

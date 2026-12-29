@@ -81,7 +81,10 @@ function renderBackdrop(text, answers, info, toks, slots) {
       // the engine stops tokens at the arrow and the comment, so they never
       // collide with the answer or comment spans.
       const cuts = [];
-      if (meta.redefines) cuts.push([meta.redefines[0], meta.redefines[0] + meta.redefines[1], "redef"]);
+      if (meta.redefines) {
+        const [at, length] = meta.redefines;
+        cuts.push([at, at + length, meta.overwrites ? "overwrite" : "redef"]);
+      }
       for (const t of toks?.[i] ?? []) {
         if (t.c !== "name") cuts.push([t.o, t.o + t.l, "tok-" + t.c]);
       }

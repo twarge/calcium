@@ -858,7 +858,7 @@ struct EditorViewIOS: UIViewRepresentable {
                         storage.addAttributes(
                             [
                                 .underlineStyle: NSUnderlineStyle.thick
-                                    .union(.patternDot).rawValue,
+                                    .union(line?.overwrites == nil ? .patternDot : []).rawValue,
                                 .underlineColor: UIColor.systemOrange,
                             ], range: range)
                     }

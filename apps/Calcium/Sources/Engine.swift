@@ -14,6 +14,9 @@ struct LineInfo: Decodable {
     let query: Int?
     /// UTF-16 offset and length of a name this line redefines.
     let redefines: [Int]?
+    /// What the reader should know when that name was Calcium's own, such as
+    /// a unit: the document can no longer use it as one.
+    let overwrites: String?
     /// Heading depth, for headings: 1 for `#`, 2 for `##`, capped at 6.
     let level: Int?
     /// For a continuation line, the line its block starts on. A whole-line

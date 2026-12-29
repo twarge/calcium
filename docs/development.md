@@ -179,10 +179,13 @@ When replacing text, `adjust(_:for:)` handles three cases.
   hysteresis and the debounced hide that stop the boundary strobing.
 
 A line that cannot be computed still answers, in red, with the reason. A name
-that *re*defines something — an earlier definition, or a built-in like the
-tesla — carries a dotted orange underline, marked by the engine so the rule
-matches what evaluation actually does. Pinch, or ⌘+/⌘−/⌘0, scales the type.
-The title bar stays hidden until the pointer moves into it.
+that *re*defines an earlier definition carries a dotted orange underline. One
+that overwrites a built-in like the tesla, or any prefixed unit, carries a solid
+one, and on the Mac hovering over it says what was lost. (GTK and the web page
+draw the dotted line as a wavy one.) The engine marks both, and writes the
+sentence, so the rule matches what evaluation actually does. Pinch, or
+⌘+/⌘−/⌘0, scales the type. The title bar stays hidden until the pointer moves
+into it.
 
 Code is coloured token by token — numbers, keywords, functions, the defined
 name — through `calcium_syntax`, the engine's own lexer, so the colours can

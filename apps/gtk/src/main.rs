@@ -315,7 +315,11 @@ impl Editor {
                         self.tag_utf16("comment", index, comment, utf16_len(line), line);
                     }
                     if let Some((at, len)) = meta.redefines {
-                        self.tag_utf16("redef", index, at, at + len, line);
+                        let tag = match meta.overwrites {
+                            Some(_) => "overwrite",
+                            None => "redef",
+                        };
+                        self.tag_utf16(tag, index, at, at + len, line);
                     }
                     for &(from, to, is_error) in answer_spans.get(&index).into_iter().flatten() {
                         let (Some(head), Some(body)) = (line.get(..from), line.get(from..to))
@@ -825,9 +829,15 @@ fn make_tags(buffer: &gtk::TextBuffer) {
     tag("fn").set_foreground(Some("#e0609f"));
     tag("def").set_foreground(Some("#2aa79a"));
     tag("op").set_foreground(Some("#8b8b90"));
-    let redef = tag("redef");
-    redef.set_underline(pango::Underline::Error);
-    redef.set_underline_rgba(Some(&gtk::gdk::RGBA::new(0.9, 0.54, 0.0, 1.0)));
+    // A name taken over: wavy for the document's own, solid for a built-in.
+    for (name, underline) in [
+        ("redef", pango::Underline::Error),
+        ("overwrite", pango::Underline::Single),
+    ] {
+        let t = tag(name);
+        t.set_underline(underline);
+        t.set_underline_rgba(Some(&gtk::gdk::RGBA::new(0.9, 0.54, 0.0, 1.0)));
+    }
     tag("bold").set_weight(700);
     tag("italic").set_style(pango::Style::Italic);
     tag("mono").set_family(Some("Fira Code, monospace"));

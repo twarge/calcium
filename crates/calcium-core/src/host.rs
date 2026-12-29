@@ -719,7 +719,7 @@ fn symbols(expr: &Expr, found: &mut Vec<String>) {
 
 /// Whether `name` is Calcium's own: a unit, with or without a prefix, or a
 /// constant.
-fn is_builtin(prelude: &Env, name: &str) -> bool {
+pub(crate) fn is_builtin(prelude: &Env, name: &str) -> bool {
     prelude.is_unit_name(name) || prelude.prelude_defines(name) || prelude.is_defined(name)
 }
 
