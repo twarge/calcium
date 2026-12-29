@@ -113,14 +113,32 @@ fn precedence(expr: &Expr) -> Prec {
     }
 }
 
+fn write_quoted(out: &mut String, text: &str) {
+    out.push('"');
+    for c in text.chars() {
+        if matches!(c, '"' | '\\') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out.push('"');
+}
+
+/// Whether a dictionary's key can stand without quotes: `tap drill` can, and
+/// `010` and `1/4-20` would not read back.
+fn is_dictionary_key(key: &str) -> bool {
+    let words: Vec<&str> = key.split(' ').collect();
+    words.iter().all(|word| {
+        word.starts_with(|c: char| c.is_alphabetic())
+            && word.chars().all(|c| c.is_alphanumeric() || c == '_')
+            && !crate::parser::is_keyword(word)
+    })
+}
+
 fn write_bare(out: &mut String, expr: &Expr, fmt: &NumFormat) {
     match expr {
         Expr::Num(value, radix) => out.push_str(&format_number(value, *radix, fmt)),
-        Expr::Str(s) => {
-            out.push('"');
-            out.push_str(s);
-            out.push('"');
-        }
+        Expr::Str(s) => write_quoted(out, s),
         Expr::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
         // A currency amount prints with its symbol: `$20 in eur` answers
         // `17.5808€`, not `17.5808 eur`.
@@ -206,8 +224,12 @@ fn write_bare(out: &mut String, expr: &Expr, fmt: &NumFormat) {
                 if i > 0 {
                     out.push_str(", ");
                 }
-                out.push_str(key);
-                out.push(':');
+                if is_dictionary_key(key) {
+                    out.push_str(key);
+                } else {
+                    write_quoted(out, key);
+                }
+                out.push_str(": ");
                 write_expr(out, value, Prec::Lowest, fmt);
             }
             out.push('}');

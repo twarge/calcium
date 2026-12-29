@@ -369,6 +369,57 @@ Indices start at zero. A single index reads down the columns.
     grid[1, 0] => 30
     grid[1] => 30
 
+### Tables
+
+A table is a Markdown table set in under the name it defines. The first column names the rows, as text, so `010` keeps its zero. A unit in brackets after a column's name is the unit of its bare numbers, and a cell with a unit of its own keeps it.
+
+    sizes =
+      | dash | inner (mm)   | section (mm) |
+      | ---- | ------------ | ------------ |
+      | 010  | 6.07 ± 0.13  | 1.78 ± 0.08  |
+      | 110  | 9.19 ± 0.13  | 2.62 ± 0.08  |
+      | 210  | 18.64 ± 0.25 | 3.53 ± 0.10  |
+
+    dash = 210
+    sizes[dash, "inner"]     => (18.64 ± 0.25) mm
+    sizes[010, "section"]    => (1.78 ± 0.08) mm
+    sizes["010", "section"]  => (1.78 ± 0.08) mm
+    len(sizes)               => 3
+
+One index alone finds a whole row, which is a dictionary.
+
+    ring = sizes[110]
+    ring            => {dash: "110", inner: (9.19 ± 0.13) mm, section: (2.62 ± 0.08) mm}
+    ring["section"] => (2.62 ± 0.08) mm
+
+A cell is any calculation. Text in one needs its quotes, except in the first column. An empty cell is not there.
+
+    sheet = 0.8 mm
+    drills =
+      | size   | pitch (mm) | tap drill (mm) | fits     |
+      | ------ | ---------- | -------------- | -------- |
+      | M3     | 0.5        | 2.5            | "brass"  |
+      | M4     | 0.7        | 4 - 0.7        |          |
+      | 1/4-20 | 1.27       | 0.201 inch     | "steel"  |
+      | insert | 2 sheet    | 5              |          |
+
+    size = "M4"
+    drills[size, "tap drill"]      => 3.3 mm
+    drills["1/4-20", "tap drill"]  => 0.201 inch
+    drills["insert", "pitch"]      => 1.6 mm
+    drills["M3", "fits"]           => "brass"
+    map(drills[s, "pitch"], s = ["M3", "M4"]) => [0.5 mm, 0.7 mm]
+
+### Dictionaries
+
+    density = {"NBR": 1.2 g/cm^3, "FKM": 1.8 g/cm^3}
+    rubber = "FKM"
+    2 cm^3 * density[rubber] => 3.6 g
+
+    heads = {"M3": {across: 5.5 mm, "1/2": 4}, "M4": {across: 7 mm}}
+    heads["M4", "across"]    => 7 mm
+    heads["M3"]              => {across: 5.5 mm, "1/2": 4}
+
 ### Vectors
 
     dot([1, 2, 3], [4, 5, 6])   => 32

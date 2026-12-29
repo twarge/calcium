@@ -37,6 +37,7 @@ use crate::doc::{self, Answer, BlockKind, Completion};
 use crate::eval::Env;
 use crate::lexer::{Tok, lex};
 use crate::parser::{is_keyword, parse_line};
+use crate::table::{self, Part};
 
 /// A name the application supplies to every scope of a [`Workspace`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -253,7 +254,10 @@ impl Workspace {
                 continue;
             }
             let joined = block.lines.iter().map(|l| l.trim()).collect::<Vec<_>>().join(" ");
-            let statements = parse_line(&joined);
+            let statements = match table::read(&block) {
+                Some(table) => vec![table.definition()],
+                None => parse_line(&joined),
+            };
             for statement in &statements {
                 match &statement.stmt {
                     Stmt::Define { name, params: None, body } => {
@@ -308,15 +312,25 @@ impl Workspace {
         }
         let scope = Scope { text: text.to_string(), env, known, order, defs, supplied, missing };
         for name in scope.order.iter().filter(|name| !defined.iter().any(|(own, _, _)| own == *name)) {
-            report.inherited.push(Inherited { name: name.clone(), value: shown(&scope.value_of(name), &scope.env) });
+            let value = match scope.table(name) {
+                Some(rows) => table::summary(rows.len()),
+                None => shown(&scope.value_of(name), &scope.env),
+            };
+            report.inherited.push(Inherited { name: name.clone(), value });
         }
         for (name, line, body) in &defined {
-            let answer = scope.value_of(name);
+            let (value, wrong) = match scope.table(name) {
+                Some(rows) => (table::summary(rows.len()), scope.wrong_cell(rows, &self.prelude)),
+                None => {
+                    let answer = scope.value_of(name);
+                    (shown(&answer, &scope.env), scope.leftover(&answer, &self.prelude))
+                }
+            };
             let uses = body.free_vars().into_iter().filter(|used| scope.known.contains(used)).collect();
             report.names.push(NameReport {
                 name: name.clone(),
                 line: *line,
-                value: shown(&answer, &scope.env),
+                value,
                 uses,
                 shadows: if is_builtin(&self.prelude, name) {
                     Some(Shadow::Builtin)
@@ -328,7 +342,7 @@ impl Workspace {
                     None
                 },
                 plain: is_plain(body, &self.prelude),
-                error: scope.reaches_missing(body).or_else(|| scope.leftover(&answer, &self.prelude)),
+                error: scope.reaches_missing(body).or(wrong),
             });
         }
         self.scopes.push(scope);
@@ -481,6 +495,27 @@ impl Scope {
         self.env.eval_uncertain(&Expr::var(name)).unwrap_or_else(|| self.env.eval(&Expr::var(name)))
     }
 
+    /// The rows of a name that is a table.
+    fn table(&self, name: &str) -> Option<&[(String, Expr)]> {
+        match self.defs.get(name) {
+            Some(body @ Expr::Dict(rows)) if table::row_count(body).is_some() => Some(rows),
+            _ => None,
+        }
+    }
+
+    /// What is wrong with the first cell of a table that has something wrong.
+    /// Only calculations are worked out: a long table is mostly numbers, and
+    /// is read again in every scope inside the one it is in.
+    fn wrong_cell(&self, rows: &[(String, Expr)], prelude: &Env) -> Option<String> {
+        let cells = rows.iter().flat_map(|(_, row)| match row {
+            Expr::Dict(cells) => cells.as_slice(),
+            _ => &[],
+        });
+        cells
+            .filter(|(_, cell)| !is_plain(cell, prelude) && !matches!(cell, Expr::Str(_)))
+            .find_map(|(_, cell)| self.leftover(&self.env.eval(cell), prelude))
+    }
+
     /// The first name `expr` reaches, itself or through the values it is
     /// worked out from, that `is` says yes to.
     fn reaches(&self, expr: &Expr, is: impl Fn(&String) -> bool) -> Option<String> {
@@ -551,8 +586,14 @@ fn symbols(expr: &Expr, found: &mut Vec<String>) {
         Expr::Dict(entries) => entries.iter().for_each(|(_, value)| symbols(value, found)),
         Expr::Call(_, args) => args.iter().for_each(|arg| symbols(&arg.value, found)),
         Expr::Index(base, indices) => {
-            symbols(base, found);
-            indices.iter().for_each(|index| symbols(index, found));
+            // `sizes[M3]` stands because nothing is named `M3`; that it has
+            // `sizes` in it still is not what is wrong.
+            let mut asked = Vec::new();
+            indices.iter().for_each(|index| symbols(index, &mut asked));
+            if asked.is_empty() || !matches!(**base, Expr::Var(_)) {
+                symbols(base, found);
+            }
+            asked.iter().for_each(|name| note(name, found));
         }
         Expr::Pow(a, b)
         | Expr::Range(a, b)
@@ -601,8 +642,12 @@ pub fn is_name(text: &str) -> bool {
 }
 
 /// An answer as text. Exactly one of a unit Calcium writes as the unit
-/// alone; as a value that reads as nothing, so the one is put back.
+/// alone; as a value that reads as nothing, so the one is put back. A table
+/// is told by how many rows it has: a value is shown beside its name.
 fn shown(answer: &Expr, env: &Env) -> String {
+    if let Some(rows) = table::row_count(answer) {
+        return table::summary(rows);
+    }
     let text = crate::format::render_with(answer, &env.fmt);
     if !text.is_empty() && env.is_unit_name(&text) { format!("1 {text}") } else { text }
 }
@@ -840,7 +885,11 @@ fn mentions(text: &str, from: &str, to: &str) -> Vec<Vec<String>> {
             continue;
         }
         let joined = block.lines.iter().map(|l| l.trim()).collect::<Vec<_>>().join(" ");
-        for statement in parse_line(&joined) {
+        let statements = match table::read(&block) {
+            Some(table) => vec![table.definition()],
+            None => parse_line(&joined),
+        };
+        for statement in statements {
             let mut names = match &statement.stmt {
                 Stmt::Define { name, body, .. } => {
                     let mut names = vec![format!("= {}", read(name))];
@@ -895,15 +944,22 @@ pub fn rename(from: &str, to: &str, texts: &[String], expressions: &[String]) ->
     let apart = || format!("{from} could not be told from the names around it; change it in the text.");
     let mut renamed = Renamed { texts: Vec::new(), expressions: Vec::new() };
     for text in texts {
-        let kinds = doc::line_kinds(text);
-        let lines: Vec<String> = text
-            .split('\n')
-            .enumerate()
-            .map(|(index, line)| match kinds.get(index) {
-                Some(BlockKind::Code) => renamed_line(line, &words, &to),
-                _ => line.to_string(),
-            })
-            .collect();
+        let mut lines: Vec<String> = text.split('\n').map(str::to_string).collect();
+        for block in doc::split_blocks(text).iter().filter(|block| block.kind == BlockKind::Code) {
+            let table = table::parts(block);
+            for (offset, line) in lines[block.line..block.line + block.lines.len()].iter_mut().enumerate() {
+                match &table {
+                    // The names of rows and columns are texts, and stay.
+                    Some(parts) if offset > 0 => {
+                        for (_, at) in parts[offset].iter().rev().filter(|(part, _)| *part == Part::Code) {
+                            let cell = renamed_line(&line[at.clone()], &words, &to);
+                            line.replace_range(at.clone(), &cell);
+                        }
+                    }
+                    _ => *line = renamed_line(line, &words, &to),
+                }
+            }
+        }
         let after = lines.join("\n");
         if mentions(text, from, &to) != mentions(&after, "", "") {
             return Err(apart());
@@ -1189,5 +1245,34 @@ mod tests {
         assert_eq!(line(set_number(measured, 0, 6.0, "mm"), 0), "wall = 6 ± 0.1 mm");
         assert_eq!(line(set_number(measured, 1, 12.7, "mm"), 1), "bore = 0.5 ±[+0.001, -0.0] in  # reamed");
         assert_eq!(set_number(text, 4, 6.0, "mm").unwrap_err(), "The value is not a plain number.");
+    }
+
+    /// A long table is read again in every scope inside its own, so it is told
+    /// by its length, and only what it says of names is worked out.
+    #[test]
+    fn a_table_is_a_value_like_another() {
+        let sizes = "wall = 2 mm\nsizes =\n  | kind | wall (mm) | of (wall) |\n  | - | - | - |\n  | wall | 2 wall | 3 |\n";
+        let mut workspace = Workspace::new(&[]);
+        let outer = workspace.read(sizes, None).unwrap();
+        let inner = workspace
+            .read("wall = 5 mm\na = sizes[\"wall\", \"wall\"]\nb = sizes[M3, \"wall\"] + sizes[M3, \"of\"]", Some(outer))
+            .unwrap();
+        let table = &workspace.report(outer).unwrap().names[1];
+        assert_eq!((table.value.as_str(), &table.error), ("1 row", &None));
+        assert_eq!(table.uses, ["wall"]);
+        let names = &workspace.report(inner).unwrap().names;
+        assert_eq!((names[1].value.as_str(), &names[1].error), ("10 mm", &None));
+        assert_eq!(names[2].error.as_deref(), Some("There is no value named M3."));
+
+        let wrong = workspace.read("t =\n  | a | b |\n  | - | - |\n  | 1 | 2 waal |", None).unwrap();
+        let wrong = &workspace.report(wrong).unwrap().names[0];
+        assert_eq!(wrong.error.as_deref(), Some("There is no value named waal."));
+
+        // The names of its rows and columns are texts, and stay.
+        let renamed = rename("wall", "side", &[sizes.to_string()], &[]).unwrap();
+        assert_eq!(
+            renamed.texts[0],
+            "side = 2 mm\nsizes =\n  | kind | wall (mm) | of (side) |\n  | - | - | - |\n  | wall | 2 side | 3 |\n"
+        );
     }
 }

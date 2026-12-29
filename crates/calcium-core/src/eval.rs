@@ -16,7 +16,7 @@
 
 use crate::ast::*;
 use crate::builtins;
-use crate::format::render;
+use crate::format::{render, render_with};
 use crate::lexer::Radix;
 use crate::num::{Num, NumFormat};
 use crate::parser::parse_line;
@@ -237,6 +237,33 @@ fn marker_name(index: usize) -> String {
 
 fn is_marker(name: &str) -> bool {
     name.starts_with('±')
+}
+
+/// Whether a value is numbers and nothing else, which a unit can be put to: a
+/// marker stands for a number.
+pub(crate) fn is_bare(value: &Expr) -> bool {
+    match value {
+        Expr::Num(..) => true,
+        Expr::Var(name) => is_marker(name),
+        Expr::Add(items) | Expr::Mul(items) => items.iter().all(is_bare),
+        Expr::Matrix(rows) => rows.iter().flatten().all(is_bare),
+        Expr::Pow(a, b) | Expr::PlusMinus(a, b) | Expr::Range(a, b) => is_bare(a) && is_bare(b),
+        _ => false,
+    }
+}
+
+/// While uncertainty is collected, makes an entry of a dictionary the owner of
+/// the `±` in it: two rows both out by `± 0.08` are out by it separately, and
+/// one cell looked up twice is one measurement. True when `ctx.active` has a
+/// name more to pop.
+fn own_entry(key: &str, ctx: &mut Ctx) -> bool {
+    if ctx.pm.is_none() {
+        return false;
+    }
+    let owner = ctx.active.last().map_or("", |name| name);
+    let owner = format!("{owner}\u{1}{key}");
+    ctx.active.push(owner);
+    true
 }
 
 /// Replaces every sig-figs number tag with plain decimal, recursively.
@@ -776,12 +803,28 @@ impl Env {
         if table.is_empty() {
             return None;
         }
+        Some(self.propagate(&symbolic, &table))
+    }
 
-        let centres: HashMap<String, Expr> = table
+    /// A value over the markers of `table` as centre ± sigma: a dictionary's
+    /// entries each on their own.
+    fn propagate(&self, symbolic: &Expr, table: &[PmSource]) -> Expr {
+        if let Expr::Dict(entries) = symbolic {
+            let entries = entries.iter().map(|(key, value)| (key.clone(), self.propagate(value, table)));
+            return Expr::Dict(entries.collect());
+        }
+        // Only what the value depends on: a row of a long table has a few
+        // sources of the many in it.
+        let reached = symbolic.free_vars();
+        let table: Vec<(String, &PmSource)> = table
             .iter()
             .enumerate()
-            .map(|(index, source)| (marker_name(index), source.centre.clone()))
+            .map(|(index, source)| (marker_name(index), source))
+            .filter(|(marker, _)| reached.contains(marker))
             .collect();
+
+        let centres: HashMap<String, Expr> =
+            table.iter().map(|(marker, source)| (marker.clone(), source.centre.clone())).collect();
         let at_centres = |e: &Expr| -> Expr {
             let mut ctx = Ctx {
                 locals: centres.clone(),
@@ -789,17 +832,17 @@ impl Env {
             };
             simplify(&self.eval_in(e, &mut ctx))
         };
-        let centre = at_centres(&symbolic);
+        let centre = at_centres(symbolic);
 
-        if table.iter().any(|source| uncertainty_sides(&source.sigma).is_some()) {
+        if table.iter().any(|(_, source)| uncertainty_sides(&source.sigma).is_some()) {
             // Each side summed apart.
             let mut over = Vec::new();
             let mut under = Vec::new();
-            for (index, source) in table.iter().enumerate() {
-                let slope = at_centres(&builtins::differentiate(&symbolic, &marker_name(index)));
+            for (marker, source) in &table {
+                let slope = at_centres(&builtins::differentiate(symbolic, marker));
                 let (up, down) = match uncertainty_sides(&source.sigma) {
                     Some(Ok(sides)) => sides,
-                    Some(Err(why)) => return Some(Expr::Error(why.to_string())),
+                    Some(Err(why)) => return Expr::Error(why.to_string()),
                     None => (source.sigma.clone(), source.sigma.clone()),
                 };
                 let falls = split_coefficient(&slope).0.is_negative();
@@ -812,7 +855,7 @@ impl Env {
                 }
             }
             if over.is_empty() && under.is_empty() {
-                return Some(centre);
+                return centre;
             }
             let root = |squares: Vec<Expr>| {
                 if squares.is_empty() {
@@ -823,16 +866,16 @@ impl Env {
                     Box::new(Expr::Num(Num::ratio(1, 2), Radix::Dec)),
                 ))
             };
-            return Some(Expr::PlusMinus(
+            return Expr::PlusMinus(
                 Box::new(centre),
                 Box::new(uncertainty_of(root(over), root(under))),
-            ));
+            );
         }
 
         let mut squares = Vec::new();
         let mut explicit = false;
-        for (index, source) in table.iter().enumerate() {
-            let slope = builtins::differentiate(&symbolic, &marker_name(index));
+        for (marker, source) in &table {
+            let slope = builtins::differentiate(symbolic, marker);
             let contribution =
                 simplify(&Expr::mul(vec![at_centres(&slope), source.sigma.clone()]));
             if contribution.is_zero() {
@@ -843,7 +886,7 @@ impl Env {
         }
         // Every derivative vanished: the uncertainty cancelled out exactly.
         if squares.is_empty() {
-            return Some(centre);
+            return centre;
         }
         let sigma = self.eval(&Expr::Pow(
             Box::new(Expr::add(squares)),
@@ -854,10 +897,10 @@ impl Env {
         // anything, which is what sig-figs arithmetic is.
         if !explicit {
             if let Some(rounded) = round_to_sigma(&centre, &sigma) {
-                return Some(rounded);
+                return rounded;
             }
         }
-        Some(Expr::PlusMinus(Box::new(centre), Box::new(sigma)))
+        Expr::PlusMinus(Box::new(centre), Box::new(sigma))
     }
 
     /// Whether the expression, or any definition reachable from it, carries
@@ -1030,11 +1073,7 @@ impl Env {
 
             Expr::Convert(value, unit) => self.eval_convert(value, unit, ctx),
 
-            Expr::Index(base, indices) => {
-                let base = self.eval_in(base, ctx);
-                let indices: Vec<Expr> = indices.iter().map(|i| self.eval_in(i, ctx)).collect();
-                builtins::index(&base, &indices)
-            }
+            Expr::Index(base, indices) => self.eval_index(base, indices, ctx),
 
             Expr::Matrix(rows) => Expr::Matrix(
                 rows.iter()
@@ -1046,12 +1085,7 @@ impl Env {
                 Box::new(self.eval_in(hi, ctx)),
             ),
             Expr::PlusMinus(value, sigma) => self.eval_plus_minus(expr, value, sigma, ctx),
-            Expr::Dict(entries) => Expr::Dict(
-                entries
-                    .iter()
-                    .map(|(k, v)| (k.clone(), self.eval_in(v, ctx)))
-                    .collect(),
-            ),
+            Expr::Dict(entries) => self.eval_dict(entries, ctx),
 
             Expr::Abs(inner) => {
                 let inner = self.eval_in(inner, ctx);
@@ -1123,6 +1157,141 @@ impl Env {
                 Box::new(self.eval_in(b, ctx)),
             ),
         }
+    }
+
+    #[inline(never)]
+    fn eval_dict(&self, entries: &[(String, Expr)], ctx: &mut Ctx) -> Expr {
+        let evaluated = entries.iter().map(|(key, value)| {
+            let owned = own_entry(key, ctx);
+            let value = self.eval_in(value, ctx);
+            if owned {
+                ctx.active.pop();
+            }
+            (key.clone(), value)
+        });
+        Expr::Dict(evaluated.collect())
+    }
+
+    /// `base[index]` and `base[row, column]`: a matrix by numbers from zero, a
+    /// dictionary — a table is one of dictionaries — by the names in it. Of a
+    /// dictionary that has a name only the entry asked for is worked out, so
+    /// a cell of a long table costs no more than one of a short one, and a
+    /// mistake in another cell is not this one's.
+    #[inline(never)]
+    fn eval_index(&self, base: &Expr, indices: &[Expr], ctx: &mut Ctx) -> Expr {
+        // An index names a place, exactly: `wire[1.5]` under `@sigfigs` is
+        // not a measurement.
+        let collecting = ctx.pm.take();
+        let keys: Vec<Expr> = indices.iter().map(|i| self.eval_in(i, ctx)).collect();
+        ctx.pm = collecting;
+
+        let named = match base {
+            Expr::Var(name) if !ctx.locals.contains_key(name) => Some(name),
+            _ => None,
+        };
+        if let Some(name) = named.filter(|name| !ctx.active.contains(name)) {
+            let def = if ctx.in_prelude { None } else { self.defs.get(name) };
+            if let Some(Def { params: None, body: Expr::Dict(entries), .. }) = def {
+                ctx.active.push(name.clone());
+                let expansion = enter_frame();
+                let found = self.look_up(name, entries, &keys, false, ctx);
+                exit_frame(expansion, name);
+                ctx.active.pop();
+                return found.unwrap_or_else(|| Expr::Index(Box::new(base.clone()), keys));
+            }
+        }
+
+        let evaluated = self.eval_in(base, ctx);
+        let entries = match &evaluated {
+            Expr::Dict(entries) => entries,
+            Expr::Error(_) => return evaluated,
+            _ => return builtins::index(&evaluated, &keys),
+        };
+        let name = named.map_or("the dictionary", |name| name);
+        self.look_up(name, entries, &keys, true, ctx).unwrap_or_else(|| {
+            // Left standing under its name, not as all that is in it.
+            let standing = if named.is_some() { base.clone() } else { evaluated.clone() };
+            Expr::Index(Box::new(standing), keys)
+        })
+    }
+
+    /// What `keys`, one after another, find in a dictionary called `name`,
+    /// whose entries are worked out already or not. None when a key is not
+    /// known yet: a symbol, which may stand for anything.
+    fn look_up(
+        &self,
+        name: &str,
+        entries: &[(String, Expr)],
+        keys: &[Expr],
+        evaluated: bool,
+        ctx: &mut Ctx,
+    ) -> Option<Expr> {
+        let (key, rest) = keys.split_first()?;
+        let (found, value) = match self.entry(name, entries, key)? {
+            Ok(entry) => entry,
+            Err(why) => return Some(Expr::Error(why)),
+        };
+        let place = format!("{name}[{found}]");
+        let owned = !evaluated && own_entry(found, ctx);
+        let result = match value {
+            Expr::Dict(inner) if !rest.is_empty() => self.look_up(&place, inner, rest, evaluated, ctx),
+            _ => {
+                let value = if evaluated { value.clone() } else { self.eval_in(value, ctx) };
+                match &value {
+                    _ if rest.is_empty() => Some(value),
+                    Expr::Dict(inner) => self.look_up(&place, inner, rest, true, ctx),
+                    _ => Some(builtins::index(&value, rest)),
+                }
+            }
+        };
+        if owned {
+            ctx.active.pop();
+        }
+        result
+    }
+
+    /// The entry a key names: a text exactly, a number by any entry that
+    /// reads as it, `10` finding `010`. None for a key that is still a symbol.
+    fn entry<'a>(
+        &self,
+        name: &str,
+        entries: &'a [(String, Expr)],
+        key: &Expr,
+    ) -> Option<Result<(&'a String, &'a Expr), String>> {
+        let mut matching: Vec<&(String, Expr)> = Vec::new();
+        let said = match key {
+            Expr::Str(text) => {
+                matching.extend(entries.iter().find(|(known, _)| known == text));
+                text.clone()
+            }
+            Expr::Num(number, _) => {
+                let number = number.to_f64();
+                matching.extend(entries.iter().filter(|(known, _)| crate::table::reads_as(known, number)));
+                render_with(key, &NumFormat { grouping: false, ..NumFormat::default() })
+            }
+            Expr::Error(why) => return Some(Err(why.clone())),
+            _ if key.free_vars().iter().any(|name| !self.is_unit_name(name)) => return None,
+            _ => {
+                let key = render(key);
+                return Some(Err(format!("{name} is looked up by a text or a number, not by {key}")));
+            }
+        };
+        Some(match matching.as_slice() {
+            [(known, value)] => Ok((known, value)),
+            [] if entries.is_empty() => Err(format!("there is no {said} in {name}: it is empty")),
+            [] => {
+                let few: Vec<&str> = entries.iter().take(4).map(|(known, _)| known.as_str()).collect();
+                let more = match entries.len() - few.len() {
+                    0 => String::new(),
+                    more => format!(" and {more} more"),
+                };
+                Err(format!("there is no {said} in {name}: it has {}{more}", few.join(", ")))
+            }
+            several => {
+                let known: Vec<String> = several.iter().map(|(known, _)| format!("\"{known}\"")).collect();
+                Err(format!("{said} could be {} in {name}: ask for it in quotes", known.join(" or ")))
+            }
+        })
     }
 
     fn eval_var(&self, name: &str, ctx: &mut Ctx) -> Expr {
@@ -1431,6 +1600,10 @@ impl Env {
         let expanded_value = simplify(&self.eval_in(value, &mut expanding));
         let expanded_unit = simplify(&self.eval_in(unit, &mut expanding));
 
+        if let Expr::Dict(_) = &expanded_value {
+            let unit = render(unit);
+            return Expr::Error(format!("cannot convert a dictionary to {unit}: look up a value in it"));
+        }
         let quotient = simplify(&Expr::div(expanded_value.clone(), expanded_unit.clone()));
 
         // How the unit should be spelled in the answer. At the top level we

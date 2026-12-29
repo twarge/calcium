@@ -232,6 +232,7 @@ rewrite, `i^2 -> -1`. That single rule gives `i*i => -1`, `i^43 => -i` and
 | [`builtins`](../crates/calcium-core/src/builtins.rs) | Standard library, including symbolic differentiation |
 | [`solve`](../crates/calcium-core/src/solve.rs) | Linear, quadratic, and matrix equations |
 | [`format`](../crates/calcium-core/src/format.rs) | Expressions back to source text |
+| [`table`](../crates/calcium-core/src/table.rs) | Markdown tables under a name, read into dictionaries |
 | [`doc`](../crates/calcium-core/src/doc.rs) | Blocks, prose-vs-code, writing answers back |
 
 ### Name resolution and formatting
@@ -261,6 +262,13 @@ something that can begin an expression follows it.
 
 *`|` is context-dependent.* Prefix it opens an absolute value, infix it is
 bitwise or. `|foo|^2 + |bar|^2` needs the parser to know which position it is in.
+
+*A table is read by its lines.* A name and its `=` with a Markdown table
+indented below is one definition, of a dictionary of rows. Every other
+definition is its lines joined, and joined, a row has no end. The line of
+dashes is what makes it a table: `|a - b|` alone below an `=` is an absolute
+value. A cell stays unevaluated like any definition, and `sizes[210, "inner"]`
+works out that cell and no other.
 
 ## Known limitations
 

@@ -15,6 +15,7 @@ use crate::format::render_with;
 use crate::num::NumFormat;
 use crate::parser::parse_line;
 use crate::solve;
+use crate::table::Part;
 
 /// One logical unit of the document: a run of source lines that parse
 /// together, because continuation lines are indented further than the first.
@@ -120,8 +121,7 @@ pub fn answer_slot_list(source: &str) -> Vec<AnswerSlot> {
         if block.kind != BlockKind::Code {
             continue;
         }
-        let text = joined(&block);
-        let statements = parse_line(&text);
+        let (text, statements) = read(&block);
         out.extend(answer_slots(&block, &text, &statements).into_iter().flatten());
     }
     out
@@ -304,6 +304,17 @@ pub(crate) fn joined(block: &Block) -> String {
         .join(" ")
 }
 
+/// A block's joined text and the statements in it. A table is one statement,
+/// read line by line: its joined text says nothing of where a row ends.
+pub(crate) fn read(block: &Block) -> (String, Vec<Statement>) {
+    let text = joined(block);
+    let statements = match crate::table::read(block) {
+        Some(table) => vec![table.definition()],
+        None => parse_line(&text),
+    };
+    (text, statements)
+}
+
 /// Evaluates a whole document, producing an answer for every `=>`.
 pub fn evaluate(source: &str) -> Document {
     let mut env = Env::with_prelude();
@@ -337,8 +348,7 @@ pub fn evaluate_in(source: &str, env: &mut Env) -> Document {
             }
         }
 
-        let text = joined(block);
-        let statements = parse_line(&text);
+        let (text, statements) = read(block);
         // Where each statement's answer goes.
         let slots = answer_slots(block, &text, &statements);
 
@@ -505,6 +515,7 @@ fn first_error(expr: &Expr) -> Option<String> {
         Expr::Error(message) => Some(message.clone()),
         Expr::Add(items) | Expr::Mul(items) => items.iter().find_map(first_error),
         Expr::Matrix(rows) => rows.iter().flatten().find_map(first_error),
+        Expr::Dict(entries) => entries.iter().find_map(|(_, value)| first_error(value)),
         Expr::Pow(a, b) | Expr::Convert(a, b) | Expr::Relation(a, b) | Expr::PlusMinus(a, b) => {
             first_error(a).or_else(|| first_error(b))
         }
@@ -522,6 +533,7 @@ pub(crate) fn holds_error(expr: &Expr) -> bool {
         Expr::Error(_) => true,
         Expr::Add(items) | Expr::Mul(items) => items.iter().any(holds_error),
         Expr::Matrix(rows) => rows.iter().flatten().any(holds_error),
+        Expr::Dict(entries) => entries.iter().any(|(_, value)| holds_error(value)),
         Expr::Pow(a, b) | Expr::Convert(a, b) | Expr::Relation(a, b) | Expr::PlusMinus(a, b) => {
             holds_error(a) || holds_error(b)
         }
@@ -698,7 +710,17 @@ pub fn line_info(source: &str) -> Vec<LineInfo> {
         if block.kind != BlockKind::Code {
             continue;
         }
-        for statement in parse_line(&joined(&block)) {
+        // In a table's line a `#` is a comment only after the last bar.
+        for (offset, parts) in crate::table::parts(&block).unwrap_or_default().iter().enumerate().skip(1) {
+            if let Some(slot) = infos.get_mut(block.line + offset) {
+                let line = &block.lines[offset];
+                slot.comment = parts
+                    .iter()
+                    .find(|(part, _)| *part == Part::Comment)
+                    .map(|(_, at)| line[..at.start].encode_utf16().count());
+            }
+        }
+        for statement in read(&block).1 {
             let name = match &statement.stmt {
                 Stmt::Define { name, .. } => name.clone(),
                 Stmt::SumDefine { name } => name.clone(),
@@ -793,15 +815,41 @@ pub enum TokenClass {
 /// can never disagree with what the engine computes. Spans stop at the `=>`:
 /// what follows is the answer, which the editor styles as an answer.
 pub fn tokens(source: &str) -> Vec<Vec<TokenSpan>> {
-    let kinds = line_kinds(source);
-    source
-        .lines()
-        .enumerate()
-        .map(|(i, line)| match kinds.get(i) {
-            Some(BlockKind::Code) => line_tokens(line),
-            _ => Vec::new(),
-        })
-        .collect()
+    let mut spans = vec![Vec::new(); source.lines().count()];
+    for block in split_blocks(source).iter().filter(|block| block.kind == BlockKind::Code) {
+        let table = crate::table::parts(block);
+        for (offset, line) in block.lines.iter().enumerate() {
+            spans[block.line + offset] = match &table {
+                Some(parts) if offset > 0 => table_tokens(line, &parts[offset]),
+                _ => line_tokens(line),
+            };
+        }
+    }
+    spans
+}
+
+/// A line of a table: the names of its rows and columns are the texts they
+/// are looked up by, and its cells and units are calculations.
+fn table_tokens(line: &str, parts: &[(Part, std::ops::Range<usize>)]) -> Vec<TokenSpan> {
+    let utf16 = |byte: usize| line[..byte].encode_utf16().count();
+    let whole = |at: &std::ops::Range<usize>, class| TokenSpan {
+        offset: utf16(at.start),
+        length: line[at.clone()].encode_utf16().count(),
+        class,
+    };
+    let mut spans = Vec::new();
+    for (part, at) in parts {
+        match part {
+            Part::Mark => spans.push(whole(at, TokenClass::Operator)),
+            Part::Name => spans.push(whole(at, TokenClass::Str)),
+            Part::Code => spans.extend(line_tokens(&line[at.clone()]).into_iter().map(|span| TokenSpan {
+                offset: utf16(at.start) + span.offset,
+                ..span
+            })),
+            Part::Comment => {}
+        }
+    }
+    spans
 }
 
 fn line_tokens(line: &str) -> Vec<TokenSpan> {
@@ -906,12 +954,20 @@ pub fn completions(source: &str, line: usize, prefix: &str) -> Vec<Completion> {
 
     let mut names: Vec<String> = Vec::new();
     let mut seen = std::collections::HashSet::new();
+    // A table says how long it is: a whole one is no value for a menu.
+    let mut tables: std::collections::HashMap<String, String> = std::collections::HashMap::new();
     for block in split_blocks(&upto) {
         if block.kind != BlockKind::Code {
             continue;
         }
-        for statement in parse_line(&joined(&block)) {
+        for statement in read(&block).1 {
             if let Stmt::Define { name, .. } | Stmt::SumDefine { name } = &statement.stmt {
+                tables.remove(name);
+                if let Stmt::Define { body, .. } = &statement.stmt {
+                    if let Some(rows) = crate::table::row_count(body) {
+                        tables.insert(name.clone(), crate::table::summary(rows));
+                    }
+                }
                 if seen.insert(name.clone()) {
                     names.push(name.clone());
                 }
@@ -936,8 +992,10 @@ pub fn completions(source: &str, line: usize, prefix: &str) -> Vec<Completion> {
     let mut probed = upto;
     for name in &doc_matches {
         probed.push_str("\n    ");
-        probed.push_str(name);
-        probed.push_str(" =>");
+        if !tables.contains_key(name) {
+            probed.push_str(name);
+            probed.push_str(" =>");
+        }
     }
     let document = evaluate(&probed);
 
@@ -951,6 +1009,7 @@ pub fn completions(source: &str, line: usize, prefix: &str) -> Vec<Completion> {
                 .find(|a| a.line == base + i && !a.is_error)
                 .map(|a| a.text.clone())
                 .filter(|value| value != name)
+                .or_else(|| tables.get(name).cloned())
                 .unwrap_or_default();
             Completion {
                 name: name.clone(),

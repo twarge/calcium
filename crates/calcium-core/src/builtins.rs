@@ -115,6 +115,13 @@ pub fn call(env: &Env, name: &str, args: &[Arg], ctx: &mut Ctx) -> Option<Expr> 
                 vec![Arg::positional(values[0].clone())],
             ))
         }
+        // A cell of a table, in the unit of its column: one that has a unit
+        // of its own keeps it, and so does what is not a number.
+        crate::table::OF_UNIT if values.len() == 2 => Some(if crate::eval::is_bare(&values[0]) {
+            simplify(&Expr::mul(values.clone()))
+        } else {
+            values[0].clone()
+        }),
         "atan2" if values.len() == 2 => {
             let (y, x) = (num_of(&values[0])?, num_of(&values[1])?);
             Some(angle(Num::from_f64(y.to_f64().atan2(x.to_f64()))))

@@ -102,6 +102,10 @@ fn solve_for_inner(env: &Env, name: &str) -> Option<Expr> {
         if def.is_unit || candidate == name || !def.body.mentions(name) {
             continue;
         }
+        // A table that has the name in a cell is no equation for it.
+        if matches!(def.body, Expr::Dict(_)) {
+            continue;
+        }
         // `sol = solve(x coord)` stores a solution; treating it as another
         // equation to rearrange just recurses back into the solver.
         if contains_solve_call(&def.body) {

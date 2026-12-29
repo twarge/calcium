@@ -19,4 +19,5 @@ pub mod parser;
 pub mod plot;
 pub mod simplify;
 pub mod solve;
+mod table;
 pub mod typst;

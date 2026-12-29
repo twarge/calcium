@@ -126,8 +126,13 @@ pub fn to_typst(source: &str) -> String {
                 }
             }
             BlockKind::Code => {
-                let joined = crate::doc::joined(block);
-                let statements = parse_line(&joined);
+                if let Some(table) = crate::table::read(block) {
+                    if !matches!(table.definition().stmt, Stmt::Define { body: Expr::Error(_), .. }) {
+                        pieces.push(Piece::Raw(renderer.table(&table)));
+                        continue;
+                    }
+                }
+                let (joined, statements) = crate::doc::read(block);
                 // The classifier reads an unindented line with an operator as
                 // a calculation, which sweeps up hard-wrapped prose like
                 // "the shot-noise". Evaluation shrugs — nothing without `=>`
@@ -203,7 +208,8 @@ pub fn to_typst(source: &str) -> String {
         for name in &renderer.defined_order {
             let target = Expr::var(name);
             let value = env.eval_uncertain(&target).unwrap_or_else(|| env.eval(&target));
-            if expr_holds_error(&value) {
+            // A table is typeset where it stands, and is no one value.
+            if expr_holds_error(&value) || crate::table::row_count(&value).is_some() {
                 continue;
             }
             let text = doc::render_answer(&value, &env);
@@ -477,8 +483,7 @@ impl Renderer {
                     }
                 }
                 BlockKind::Code => {
-                    let joined = crate::doc::joined(block);
-                    for statement in parse_line(&joined) {
+                    for statement in crate::doc::read(block).1 {
                         match &statement.stmt {
                             Stmt::Define { name, params, .. } => {
                                 if defined.insert(name.clone()) && params.is_none() {
@@ -510,6 +515,35 @@ impl Renderer {
             env: Env::with_prelude(),
             fmt: NumFormat::default(),
         }
+    }
+
+    /// A table as a table, under the name it defines.
+    fn table(&self, table: &crate::table::Table) -> String {
+        let text = |cell: &str| {
+            let mut out = escape_prose(&cell.replace("\\|", "|"));
+            for mark in ['[', ']', '*', '_', '`'] {
+                out = out.replace(mark, &format!("\\{mark}"));
+            }
+            format!("[{out}]")
+        };
+        let headings: Vec<String> = table.headings.iter().map(|heading| text(heading)).collect();
+        let mut out = format!(
+            "#figure(\n  table(\n    columns: {},\n    table.header({}),\n",
+            headings.len(),
+            headings.join(", ")
+        );
+        for row in &table.rows {
+            let cells = row.iter().enumerate().map(|(column, cell)| {
+                let value = parse_expr(&cell.replace("\\|", "|"));
+                match column == 0 || cell.is_empty() || expr_holds_error(&value) {
+                    true => text(cell),
+                    false => format!("[${}$]", self.expr(&value, Prec::Lowest)),
+                }
+            });
+            out.push_str(&format!("    {},\n", cells.collect::<Vec<_>>().join(", ")));
+        }
+        out.push_str(&format!("  ),\n  caption: {},\n)", text(&table.name)));
+        out
     }
 
     /// One statement as an equation row, or nothing for statements with no
@@ -826,7 +860,10 @@ impl Renderer {
                     .collect();
                 format!("mat(delim: \"[\", {})", body.join("; "))
             }
-            Expr::Dict(_) => format!("\"{}\"", crate::format::render(expr)),
+            Expr::Dict(_) => {
+                let text = crate::format::render(expr);
+                format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+            }
             Expr::Range(lo, hi) => format!(
                 "{} .. {}",
                 self.expr(lo, Prec::Add),
@@ -1469,5 +1506,20 @@ mod tests {
         let spec = doc::evaluate(&with);
         assert_eq!(plain.answers.len(), spec.answers.len());
         assert_eq!(plain.answers[0].text, spec.answers[0].text);
+    }
+
+    #[test]
+    fn a_table_is_typeset_as_one() {
+        let typst = to_typst("t =\n  | size | d_1 (mm) | note |\n  | - | - | - |\n  | M3 | 2 wall | as is |\n  | M4 | | |\n");
+        let table = "#figure(
+  table(
+    columns: 3,
+    table.header([size], [d\\_1 (mm)], [note]),
+    [M3], [$2 thin \"wall\"$], [$\"as is\"$],
+    [M4], [], [],
+  ),
+  caption: [t],
+)";
+        assert!(typst.contains(table), "{typst}");
     }
 }
