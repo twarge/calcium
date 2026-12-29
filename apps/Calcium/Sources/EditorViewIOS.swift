@@ -2,6 +2,27 @@
 import SwiftUI
 import UIKit
 
+/// Direct UIKeyInput calls (including those from the accessory) skip
+/// shouldChangeTextIn. Route Return and Backspace through the same rules
+/// as keyboard edits. Leave grapheme deletion to UIKit in the usual case.
+private final class EditingTextView: UITextView {
+    override func insertText(_ text: String) {
+        if text == "\n", delegate?.textView?(self, shouldChangeTextIn: selectedRange,
+                                             replacementText: text) == false { return }
+        super.insertText(text)
+    }
+
+    override func deleteBackward() {
+        var range = selectedRange
+        if range.length == 0, range.location > 0 {
+            range = (text as NSString).rangeOfComposedCharacterSequence(at: range.location - 1)
+        }
+        guard delegate?.textView?(self, shouldChangeTextIn: range,
+                                  replacementText: "") != false else { return }
+        super.deleteBackward()
+    }
+}
+
 /// The iOS editing surface: a `UITextView` with the same answers-in-the-text
 /// model as the Mac editor.
 /// Both Apple editors share edit planning and scheduling. UIKit owns the native edits.
@@ -21,7 +42,7 @@ struct EditorViewIOS: UIViewRepresentable {
         // editor performs crash TextKit 2's viewport layout
         // (`NSTextContentStorage locationFromLocation:withOffset:` with a
         // null location). iOS has the explicit opt-out initializer.
-        let textView = UITextView(usingTextLayoutManager: false)
+        let textView = EditingTextView(usingTextLayoutManager: false)
         textView.font = TypographyIOS.body
         textView.backgroundColor = .systemBackground
         textView.alwaysBounceVertical = true
@@ -83,6 +104,7 @@ struct EditorViewIOS: UIViewRepresentable {
         context.coordinator.fileURL = fileURL
         context.coordinator.documentUndoManager = documentUndoManager
         guard textView.text != text else { return }
+        context.coordinator.history.reset()
         textView.text = text
         let coordinator = context.coordinator
         Task { await coordinator.refresh(textView) }
@@ -94,7 +116,8 @@ struct EditorViewIOS: UIViewRepresentable {
         var fileURL: URL?
         private var answerRegions: [(range: NSRange, isError: Bool)] = []
         private var isSplicing = false
-        private let session = EditorSession()
+        let history = AnswerHistory()
+        let session = EditorSession()
         private var statePersist: Task<Void, Never>?
         /// Sampled plots keyed by the line each belongs below, their chart
         /// views, and the width they were laid out against — the same
@@ -249,8 +272,11 @@ struct EditorViewIOS: UIViewRepresentable {
             // Answers land on the keystroke itself, with the same three
             // fallbacks to the pause as the Mac: marked text, an undo or
             // redo replay, and a document that last measured too slow.
-            let undo = textView.undoManager
-            let undoBusy = (undo?.isUndoing ?? false) || (undo?.isRedoing ?? false)
+            let undoBusy = history.begin(textView.undoManager) { [weak self, weak textView] edits in
+                guard let self, let textView else { return }
+                self.applyEdits(edits, to: textView)
+                self.parent.text = textView.text
+            }
             if !undoBusy, textView.markedTextRange == nil, session.canEvaluateInline {
                 refreshAnswers(in: textView)
                 updateCompletions(in: textView)
@@ -276,8 +302,10 @@ struct EditorViewIOS: UIViewRepresentable {
             shouldChangeTextIn range: NSRange,
             replacementText text: String
         ) -> Bool {
-            if text.isEmpty, !isSplicing, textView.undoManager?.isUndoing != true,
-               textView.undoManager?.isRedoing != true, textView.markedTextRange == nil,
+            guard !isSplicing, textView.undoManager?.isUndoing != true,
+                  textView.undoManager?.isRedoing != true, textView.markedTextRange == nil
+            else { return true }
+            if text.isEmpty,
                let expanded = AnswerSplicer.deletion(range, in: textView.text, slots: Engine.answerSlots)
             {
                 textView.selectedRange = expanded
@@ -306,10 +334,8 @@ struct EditorViewIOS: UIViewRepresentable {
             case .terminate(let markerRange):
                 // Return on an empty item ends the list: the marker goes,
                 // the newline does not.
-                textView.textStorage.replaceCharacters(in: markerRange, with: "")
-                noteEdit(in: textView)
-                textView.selectedRange = NSRange(location: markerRange.location, length: 0)
-                refreshAnswers(in: textView)
+                replace(markerRange, with: "", in: textView,
+                        thenSelect: NSRange(location: markerRange.location, length: 0))
                 return false
             case .none:
                 return true
@@ -374,42 +400,37 @@ struct EditorViewIOS: UIViewRepresentable {
 
         // MARK: Splicing (port of the Mac coordinator)
 
+        private func replaceText(_ range: NSRange, with text: String, in view: UITextView) {
+            guard let start = view.position(from: view.beginningOfDocument, offset: range.location),
+                  let end = view.position(from: start, offset: range.length),
+                  let span = view.textRange(from: start, to: end) else { return }
+            view.replace(span, withText: text)
+        }
+
         private func splice(_ answers: [Answer], into textView: UITextView) {
             let storage = textView.textStorage
             let edits = AnswerSplicer.edits(answers, in: storage.string as NSString)
+            if !edits.isEmpty {
+                history.record(edits, in: storage.string as NSString)
+                applyEdits(edits, to: textView)
+            }
+            let lines = (storage.string as NSString).engineLineRanges()
+            answerRegions = Answer.regions(of: answers, lines: lines)
+        }
+
+        private func applyEdits(_ edits: [AnswerSplicer.Edit], to textView: UITextView) {
+            isSplicing = true
+            defer { isSplicing = false }
+            let undo = textView.undoManager
+            undo?.disableUndoRegistration()
+            defer { undo?.enableUndoRegistration() }
+            // Direct storage mutations make UIKit discard its undo history.
             var selection = textView.selectedRange
-            if !edits.isEmpty {
-                isSplicing = true
-                let undo = textView.undoManager
-                undo?.disableUndoRegistration()
-                storage.beginEditing()
-                for edit in edits {
-                    storage.replaceCharacters(in: edit.range, with: edit.replacement)
-                    selection = AnswerSplicer.adjust(selection, for: edit)
-                }
-                storage.endEditing()
-                // UIKit owns this undo manager, and editing the storage
-                // behind the view's back can make it reset itself —
-                // removeAllActions re-enables registration as a side effect —
-                // after which an unconditional enableUndoRegistration throws.
-                // Re-enable only if our disable is still in force.
-                if let undo, !undo.isUndoRegistrationEnabled {
-                    undo.enableUndoRegistration()
-                }
-                isSplicing = false
+            for edit in edits {
+                replaceText(edit.range, with: edit.replacement, in: textView)
+                selection = AnswerSplicer.adjust(selection, for: edit)
             }
-
-            let updated = storage.string as NSString
-            let freshLines = updated.engineLineRanges()
-            answerRegions = Answer.regions(of: answers, lines: freshLines)
-
-            if !edits.isEmpty {
-                selection.location = max(0, min(selection.location, updated.length))
-                selection.length = min(selection.length, updated.length - selection.location)
-                isSplicing = true
-                textView.selectedRange = selection
-                isSplicing = false
-            }
+            textView.selectedRange = selection
         }
 
         // MARK: Inline Markdown (port of the Mac coordinator's)
@@ -597,10 +618,8 @@ struct EditorViewIOS: UIViewRepresentable {
             _ range: NSRange, with replacement: String,
             in textView: UITextView, thenSelect selection: NSRange
         ) {
-            textView.textStorage.replaceCharacters(in: range, with: replacement)
-            noteEdit(in: textView)
+            replaceText(range, with: replacement, in: textView)
             textView.selectedRange = selection
-            refreshAnswers(in: textView)
         }
 
         /// Toggles a marker pair around the selection: wraps it, or unwraps
@@ -696,10 +715,8 @@ struct EditorViewIOS: UIViewRepresentable {
             guard let change = MarkdownCommands.transform(
                 text, selection: selection, selectBlock: selectBlock, using: transform
             ) else { return }
-            textView.textStorage.replaceCharacters(in: change.range, with: change.replacement)
-            noteEdit(in: textView)
-            textView.selectedRange = change.selection
-            refreshAnswers(in: textView)
+            replace(change.range, with: change.replacement, in: textView,
+                    thenSelect: change.selection)
         }
 
         // MARK: Completions

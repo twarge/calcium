@@ -85,6 +85,7 @@ struct EditorView: NSViewRepresentable {
         // Only touch the text when it genuinely differs. Assigning `string`
         // while the user is typing would collapse the selection and clear undo.
         guard textView.string != text else { return }
+        context.coordinator.history.reset()
         textView.string = text
         let coordinator = context.coordinator
         Task { await coordinator.refresh(textView) }
@@ -150,7 +151,8 @@ struct EditorView: NSViewRepresentable {
         /// True while we are splicing, so our own edits are not mistaken for
         /// the user's.
         private var isSplicing = false
-        private let session = EditorSession()
+        let history = AnswerHistory()
+        let session = EditorSession()
         /// Resolves `#?` requests against the on-device model.
         private let autocomplete = Autocomplete()
 
@@ -433,9 +435,8 @@ struct EditorView: NSViewRepresentable {
         // Undo is the document's: with no manager of its own, the text view
         // records its edits with the window's, which is the document's. That
         // is what marks the document edited when the author types and clean
-        // again when they undo back to the last save. Nothing else writes to
-        // that manager — the document is a plain observable object now, and
-        // setting its text registers nothing.
+        // again when they undo back to the last save. Answer changes join
+        // the same group. Setting the document binding registers nothing.
 
         func textView(_ textView: NSTextView, shouldChangeTextIn range: NSRange,
                       replacementString replacement: String?) -> Bool {
@@ -457,8 +458,11 @@ struct EditorView: NSViewRepresentable {
             // undo or redo replay (a splice would shift the ranges the undo
             // stack recorded), and a document that last measured too slow to
             // evaluate between keystrokes.
-            let undo = textView.undoManager
-            let undoBusy = (undo?.isUndoing ?? false) || (undo?.isRedoing ?? false)
+            let undoBusy = history.begin(textView.undoManager) { [weak self, weak textView] edits in
+                guard let self, let textView else { return }
+                self.applyEdits(edits, to: textView)
+                self.parent.text = textView.string
+            }
             if !undoBusy, !textView.hasMarkedText(), session.canEvaluateInline {
                 refreshAnswers(in: textView)
                 // `#?` queries still wait for the typing to stop: each reply
@@ -688,7 +692,7 @@ struct EditorView: NSViewRepresentable {
         /// it when the marks are already there — selected along with the text
         /// or sitting just outside it. An empty selection gets the pair with
         /// the caret between, ready to type into.
-        private func toggleMark(_ marker: String, in textView: NSTextView) {
+        func toggleMark(_ marker: String, in textView: NSTextView) {
             let text = textView.string as NSString
             let mark = marker as NSString
             let selection = textView.selectedRange()
@@ -917,48 +921,31 @@ struct EditorView: NSViewRepresentable {
         private func splice(_ answers: [Answer], into textView: NSTextView) {
             guard let storage = textView.textStorage else { return }
             let edits = AnswerSplicer.edits(answers, in: storage.string as NSString)
+            if !edits.isEmpty {
+                history.record(edits, in: storage.string as NSString)
+                applyEdits(edits, to: textView)
+            }
+            let lines = (storage.string as NSString).engineLineRanges()
+            answerRegions = Answer.regions(of: answers, lines: lines)
+        }
+
+        private func applyEdits(_ edits: [AnswerSplicer.Edit], to textView: NSTextView) {
+            isSplicing = true
+            defer { isSplicing = false }
+            let undo = textView.undoManager
+            undo?.disableUndoRegistration()
+            defer { undo?.enableUndoRegistration() }
+            guard let storage = textView.textStorage else { return }
+            textView.breakUndoCoalescing()
             var selection = textView.selectedRange()
-            if !edits.isEmpty {
-                isSplicing = true
-                // Answers are not the author's edits, so they must not land on
-                // the undo stack — and, just as importantly, must not shift the
-                // ranges of edits already recorded there. Undo has to step over
-                // the user's own typing and nothing else.
-                let undo = textView.undoManager
-                undo?.disableUndoRegistration()
-                storage.beginEditing()
-                for edit in edits {
-                    storage.replaceCharacters(in: edit.range, with: edit.replacement)
-                    selection = AnswerSplicer.adjust(selection, for: edit)
-                }
-                storage.endEditing()
-
-                // Tell the text view its text changed. Mutating the storage
-                // directly bypasses the path that normally does this, so
-                // layout below the edit is never invalidated: the rest of the
-                // page stops drawing until a scroll or a caret move forces it
-                // back. Called while `isSplicing` still holds, so the
-                // notification is not mistaken for the user's own edit.
-                textView.didChangeText()
-
-                undo?.enableUndoRegistration()
-                isSplicing = false
+            storage.beginEditing()
+            for edit in edits {
+                storage.replaceCharacters(in: edit.range, with: edit.replacement)
+                selection = AnswerSplicer.adjust(selection, for: edit)
             }
-
-            // Record where the answers ended up, for styling and for keeping
-            // the caret out of them. This has to happen *before* the selection
-            // is restored: `setSelectedRange` runs through the snapping rule
-            // below, and against stale offsets it drags the caret backwards by
-            // however much the splice shifted the line.
-            let updated = storage.string as NSString
-            let freshLines = updated.engineLineRanges()
-            answerRegions = Answer.regions(of: answers, lines: freshLines)
-
-            if !edits.isEmpty {
-                selection.location = max(0, min(selection.location, updated.length))
-                selection.length = min(selection.length, updated.length - selection.location)
-                textView.setSelectedRange(selection)
-            }
+            storage.endEditing()
+            textView.didChangeText()
+            textView.setSelectedRange(selection)
         }
 
         /// Applies attributes only — never characters — so undo and the typing

@@ -223,3 +223,67 @@ enum AnswerSplicer {
         return NSRange(location: lower, length: moved(NSMaxRange(selection)) - lower)
     }
 }
+
+/// Native undo records UTF-16 offsets in the buffer before evaluation. Register
+/// a companion action in the same group, even when evaluation will finish
+/// later. Undo removes generated changes first. Redo restores them last.
+@MainActor
+final class AnswerHistory {
+    typealias Edit = AnswerSplicer.Edit
+
+    private final class Batch {
+        var forward: [Edit] = []
+        var backward: [Edit] = []
+    }
+
+    private weak var current: Batch?
+
+    func reset() { current = nil }
+
+    /// Returns true during native replay, when evaluation must wait.
+    func begin(_ manager: UndoManager?, apply: @escaping ([Edit]) -> Void) -> Bool {
+        guard let manager, manager.isUndoRegistrationEnabled else {
+            reset()
+            return false
+        }
+        if manager.isUndoing || manager.isRedoing {
+            reset()
+            return true
+        }
+        // Coalesced keystrokes reuse the original typing action.
+        if manager.groupingLevel > 0 {
+            let batch = Batch()
+            current = batch
+            register(batch, with: manager, apply: apply)
+        }
+        return false
+    }
+
+    func record(_ edits: [Edit], in text: NSString) {
+        guard let current else { return }
+        current.forward += edits
+        // Edits run right to left. Undoing left to right restores the
+        // original offsets before the next replacement.
+        for edit in edits {
+            let range = NSRange(location: edit.range.location, length: edit.replacement.utf16.count)
+            current.backward.append((range, text.substring(with: edit.range)))
+        }
+    }
+
+    private func register(_ batch: Batch, with manager: UndoManager,
+                          apply: @escaping ([Edit]) -> Void) {
+        // Keep the history alive for this action without retaining the view.
+        manager.registerUndo(withTarget: self) { [self, weak manager] _ in
+            MainActor.assumeIsolated {
+                guard let manager else { return }
+                register(batch, with: manager, apply: apply)
+                // An edit undone before its first evaluation can still
+                // produce answers after redo. Include those in its next undo.
+                current = manager.isRedoing ? batch : nil
+                if !batch.forward.isEmpty {
+                    apply(manager.isUndoing ? batch.backward.reversed() : batch.forward)
+                }
+            }
+        }
+    }
+}
