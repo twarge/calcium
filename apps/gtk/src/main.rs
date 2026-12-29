@@ -38,9 +38,8 @@ struct Editor {
     splicing: Cell<bool>,
     /// One refresh per idle turn, however many change signals arrive.
     queued: Cell<bool>,
-    /// The answer text last written per line, so deleting a `=>` takes its
-    /// answer with it.
-    last_answers: RefCell<HashMap<usize, String>>,
+    // A deletion is valid only against its exact post-edit snapshot.
+    pending_delete: Rc<RefCell<Option<(String, i32, i32)>>>,
     /// Shared with the file-dialog callbacks, which outlive the call.
     file: Rc<RefCell<Option<std::path::PathBuf>>>,
     /// The document as last opened or saved, answers stripped. Comparing
@@ -101,9 +100,21 @@ fn build_window(app: &gtk::Application) {
         window: window.clone(),
         splicing: Cell::new(false),
         queued: Cell::new(false),
-        last_answers: RefCell::new(HashMap::new()),
+        pending_delete: Rc::default(),
         file: Rc::new(RefCell::new(None)),
         saved: Rc::new(RefCell::new(doc::strip_answers(STARTER))),
+    });
+
+    let ed = editor.clone();
+    buffer.connect_delete_range(move |buffer, from, to| {
+        if ed.splicing.get() {
+            return;
+        }
+        let removed = buffer.text(from, to, true);
+        *ed.pending_delete.borrow_mut() = match removed.as_str() {
+            ">" | "=>" | "⇒" => arrow_deletion(&ed.text(), from.offset(), to.offset()),
+            _ => None,
+        };
     });
 
     let ed = editor.clone();
@@ -156,9 +167,7 @@ impl Editor {
     }
 
     fn caret(&self) -> i32 {
-        self.buffer
-            .iter_at_mark(&self.buffer.get_insert())
-            .offset()
+        self.buffer.iter_at_mark(&self.buffer.get_insert()).offset()
     }
 
     /// Evaluate, splice the answers into the text, restyle. The engine
@@ -166,33 +175,23 @@ impl Editor {
     /// as-is.
     fn refresh(&self) {
         let text = self.text();
+        let text = match self.pending_delete.take() {
+            Some((snapshot, from, to)) if snapshot == text => {
+                self.splicing.set(true);
+                self.buffer.delete(
+                    &mut self.buffer.iter_at_offset(from),
+                    &mut self.buffer.iter_at_offset(to),
+                );
+                self.splicing.set(false);
+                self.text()
+            }
+            _ => text,
+        };
         let answers = doc::evaluate(&text).answers;
 
         // Work in character offsets, the buffer's own coordinate.
         let lines: Vec<(i32, String)> = line_table(&text);
         let mut edits: Vec<(i32, i32, String)> = Vec::new();
-
-        // Deleting the `=>` takes its stale answer with it — the caret's
-        // line only, where an arrow can just have been deleted.
-        let caret = self.caret();
-        let caret_line = lines
-            .iter()
-            .position(|(start, body)| {
-                caret >= *start && caret <= start + body.chars().count() as i32
-            });
-        if let Some(index) = caret_line {
-            if let Some(stale) = self.last_answers.borrow().get(&index) {
-                let (start, body) = &lines[index];
-                if !answers.iter().any(|a| a.line == index)
-                    && !body.contains("=>")
-                    && body.ends_with(stale.as_str())
-                {
-                    let chars = body.chars().count() as i32;
-                    let stale_chars = stale.chars().count() as i32;
-                    edits.push((start + chars - stale_chars, start + chars, String::new()));
-                }
-            }
-        }
 
         for answer in &answers {
             let Some((start, body)) = lines.get(answer.line) else {
@@ -216,36 +215,33 @@ impl Editor {
                 edits.push((from, to, replacement));
             }
         }
-        *self.last_answers.borrow_mut() = answers
-            .iter()
-            .map(|a| {
-                let text = if a.text.is_empty() {
-                    String::new()
-                } else {
-                    format!(" {}", a.text)
-                };
-                (a.line, text)
-            })
-            .collect();
-
         let mut caret = self.caret();
+        let mut anchor = self
+            .buffer
+            .iter_at_mark(&self.buffer.selection_bound())
+            .offset();
+        let selected = anchor != caret;
         if !edits.is_empty() {
             self.splicing.set(true);
             // Answers are not the author's edits; keep them off the stack.
             self.buffer.begin_irreversible_action();
-            edits.sort_by(|a, b| b.0.cmp(&a.0));
+            edits.sort_by_key(|edit| std::cmp::Reverse(edit.0));
             for (from, to, replacement) in &edits {
                 let mut start = self.buffer.iter_at_offset(*from);
                 let mut end = self.buffer.iter_at_offset(*to);
                 self.buffer.delete(&mut start, &mut end);
                 let mut at = self.buffer.iter_at_offset(*from);
                 self.buffer.insert(&mut at, replacement);
-                caret = adjust(caret, *from, *to, replacement.chars().count() as i32);
+                let len = replacement.chars().count() as i32;
+                caret = adjust(caret, *from, *to, len, selected);
+                anchor = adjust(anchor, *from, *to, len, selected);
             }
             self.buffer.end_irreversible_action();
             let total = self.buffer.char_count();
-            self.buffer
-                .place_cursor(&self.buffer.iter_at_offset(caret.clamp(0, total)));
+            self.buffer.select_range(
+                &self.buffer.iter_at_offset(caret.clamp(0, total)),
+                &self.buffer.iter_at_offset(anchor.clamp(0, total)),
+            );
             self.splicing.set(false);
         }
 
@@ -255,23 +251,28 @@ impl Editor {
     /// Tags only, never characters.
     fn restyle(&self, answers: &[doc::Answer]) {
         let text = self.text();
-        self.buffer.remove_all_tags(&self.buffer.start_iter(), &self.buffer.end_iter());
-        let info = doc::line_info(&text);
-        let tokens = doc::tokens(&text);
+        self.buffer
+            .remove_all_tags(&self.buffer.start_iter(), &self.buffer.end_iter());
+        let parsed = doc::ParsedDocument::parse(&text);
+        let info = parsed.line_info();
+        let tokens = parsed.tokens();
         // Where the answers sit in the text as it is now, after the splice:
         // parsed afresh, and paired in order with what was just evaluated.
         let mut answer_spans: HashMap<usize, Vec<(usize, usize, bool)>> = HashMap::new();
-        for (slot, answer) in doc::answer_slot_list(&text).iter().zip(answers) {
+        for (slot, answer) in parsed.slots().zip(answers) {
             if slot.line == answer.line {
-                answer_spans
-                    .entry(slot.line)
-                    .or_default()
-                    .push((slot.start, slot.end, answer.is_error));
+                answer_spans.entry(slot.line).or_default().push((
+                    slot.start,
+                    slot.end,
+                    answer.is_error,
+                ));
             }
         }
 
         for (index, line) in text.lines().enumerate() {
-            let Some(meta) = info.get(index) else { continue };
+            let Some(meta) = info.get(index) else {
+                continue;
+            };
             let chars = line.chars().count() as i32;
             match meta.kind {
                 BlockKind::Heading => {
@@ -298,7 +299,13 @@ impl Editor {
                                 TokenClass::Definition => "def",
                                 TokenClass::Name => continue,
                             };
-                            self.tag_utf16(name, index, span.offset, span.offset + span.length, line);
+                            self.tag_utf16(
+                                name,
+                                index,
+                                span.offset,
+                                span.offset + span.length,
+                                line,
+                            );
                         }
                     }
                     if let Some(comment) = meta.comment {
@@ -342,7 +349,8 @@ impl Editor {
         static MARKER: OnceLock<regex::Regex> = OnceLock::new();
         let code = CODE.get_or_init(|| regex::Regex::new(r"`[^`\n]+`").unwrap());
         let bold = BOLD.get_or_init(|| regex::Regex::new(r"\*\*[^*\n]+\*\*").unwrap());
-        let italic = ITALIC.get_or_init(|| regex::Regex::new(r"(^|[\s(])(_[^_\n]+_)($|[\s).,;:!?])").unwrap());
+        let italic = ITALIC
+            .get_or_init(|| regex::Regex::new(r"(^|[\s(])(_[^_\n]+_)($|[\s).,;:!?])").unwrap());
         let link = LINK.get_or_init(|| regex::Regex::new(r"\[[^\]\n]+\]\([^)\s]+\)").unwrap());
         let marker = MARKER.get_or_init(|| regex::Regex::new(r"^\s*(?:[-*>]|\d+\.)\s").unwrap());
 
@@ -354,7 +362,13 @@ impl Editor {
         for m in code.find_iter(line) {
             code_spans.push((m.start(), m.end()));
             self.tag_line("mono", index, to_chars(m.start()), to_chars(m.end()), line);
-            self.tag_line("dim", index, to_chars(m.start()), to_chars(m.start()) + 1, line);
+            self.tag_line(
+                "dim",
+                index,
+                to_chars(m.start()),
+                to_chars(m.start()) + 1,
+                line,
+            );
             self.tag_line("dim", index, to_chars(m.end()) - 1, to_chars(m.end()), line);
         }
         let outside = |s: usize, e: usize| !code_spans.iter().any(|(cs, ce)| s < *ce && e > *cs);
@@ -363,7 +377,13 @@ impl Editor {
                 continue;
             }
             self.tag_line("bold", index, to_chars(m.start()), to_chars(m.end()), line);
-            self.tag_line("dim", index, to_chars(m.start()), to_chars(m.start()) + 2, line);
+            self.tag_line(
+                "dim",
+                index,
+                to_chars(m.start()),
+                to_chars(m.start()) + 2,
+                line,
+            );
             self.tag_line("dim", index, to_chars(m.end()) - 2, to_chars(m.end()), line);
         }
         for c in italic.captures_iter(line) {
@@ -371,8 +391,20 @@ impl Editor {
             if !outside(m.start(), m.end()) {
                 continue;
             }
-            self.tag_line("italic", index, to_chars(m.start()), to_chars(m.end()), line);
-            self.tag_line("dim", index, to_chars(m.start()), to_chars(m.start()) + 1, line);
+            self.tag_line(
+                "italic",
+                index,
+                to_chars(m.start()),
+                to_chars(m.end()),
+                line,
+            );
+            self.tag_line(
+                "dim",
+                index,
+                to_chars(m.start()),
+                to_chars(m.start()) + 1,
+                line,
+            );
             self.tag_line("dim", index, to_chars(m.end()) - 1, to_chars(m.end()), line);
         }
         for m in link.find_iter(line) {
@@ -388,8 +420,12 @@ impl Editor {
         if from >= to {
             return;
         }
-        let Some(start) = self.buffer.iter_at_line_offset(line as i32, from) else { return };
-        let Some(end) = self.buffer.iter_at_line_offset(line as i32, to) else { return };
+        let Some(start) = self.buffer.iter_at_line_offset(line as i32, from) else {
+            return;
+        };
+        let Some(end) = self.buffer.iter_at_line_offset(line as i32, to) else {
+            return;
+        };
         self.buffer.apply_tag_by_name(tag, &start, &end);
     }
 
@@ -424,9 +460,7 @@ impl Editor {
                     return glib::Propagation::Stop;
                 }
                 gtk::gdk::Key::bracketright => {
-                    self.transform_lines(|l| {
-                        (!l.is_empty()).then(|| format!("    {l}"))
-                    });
+                    self.transform_lines(|l| (!l.is_empty()).then(|| format!("    {l}")));
                     return glib::Propagation::Stop;
                 }
                 gtk::gdk::Key::bracketleft => {
@@ -448,7 +482,8 @@ impl Editor {
         let text = self.text();
         let caret = self.caret();
         let lines = line_table(&text);
-        let info = doc::line_info(&text);
+        let parsed = doc::ParsedDocument::parse(&text);
+        let info = parsed.line_info();
         let Some(index) = lines
             .iter()
             .position(|(s, b)| caret >= *s && caret <= s + b.chars().count() as i32)
@@ -459,13 +494,14 @@ impl Editor {
 
         // Over the answer: caret between `=>` and line end moves to the end
         // first, then the newline lands there.
-        if let Some(slot) = doc::answer_slot_list(body).first() {
+        for slot in parsed.slots().filter(|slot| slot.line == index) {
             let after_arrow = start + body[..slot.start].chars().count() as i32;
+            let answer_end = start + body[..slot.end].chars().count() as i32;
             let line_end = start + body.chars().count() as i32;
-            if caret >= after_arrow && caret < line_end {
-                self.buffer.place_cursor(&self.buffer.iter_at_offset(line_end));
+            if caret >= after_arrow && caret < answer_end {
                 self.buffer
-                    .insert_at_cursor("\n");
+                    .place_cursor(&self.buffer.iter_at_offset(line_end));
+                self.buffer.insert_at_cursor("\n");
                 return glib::Propagation::Stop;
             }
         }
@@ -487,7 +523,8 @@ impl Editor {
                     let next = bullet
                         .strip_suffix('.')
                         .and_then(|n| n.parse::<u64>().ok())
-                        .map(|n| format!("{}.", n + 1))
+                        .and_then(|n| n.checked_add(1))
+                        .map(|n| format!("{n}."))
                         .unwrap_or_else(|| bullet.to_string());
                     let marker = format!("\n{}{}{}", &c[1], next, &c[3]);
                     self.buffer.insert_at_cursor(&marker);
@@ -519,7 +556,9 @@ impl Editor {
             });
             replacement.push(transform(body).unwrap_or_else(|| body.clone()));
         }
-        let Some((span_start, span_end)) = span else { return };
+        let Some((span_start, span_end)) = span else {
+            return;
+        };
         let replacement = replacement.join("\n");
         let mut s = self.buffer.iter_at_offset(span_start);
         let mut e = self.buffer.iter_at_offset(span_end);
@@ -528,7 +567,9 @@ impl Editor {
         self.buffer.insert(&mut at, &replacement);
         self.buffer.select_range(
             &self.buffer.iter_at_offset(span_start),
-            &self.buffer.iter_at_offset(span_start + replacement.chars().count() as i32),
+            &self
+                .buffer
+                .iter_at_offset(span_start + replacement.chars().count() as i32),
         );
     }
 
@@ -564,6 +605,7 @@ impl Editor {
     fn open(&self) {
         let window = self.window.clone();
         let buffer = self.buffer.clone();
+        let pending = self.pending_delete.clone();
         let this_file = self.file.clone();
         let saved = self.saved.clone();
         // Opening replaces the buffer, so unsaved changes are asked about
@@ -585,6 +627,7 @@ impl Editor {
                 // set_text triggers writes fresh answers straight back in.
                 let stripped = doc::strip_answers(&contents);
                 buffer.set_text(&stripped);
+                pending.take();
                 *saved.borrow_mut() = stripped;
                 *this_file.borrow_mut() = Some(path);
             });
@@ -609,7 +652,7 @@ impl Editor {
             let Some(path) = file.path() else { return };
             // The path becomes this document's only once the write worked:
             // adopting it regardless made every later save fail in silence.
-            match std::fs::write(&path, materialized(&text)) {
+            match save_document(&path, &text) {
                 Ok(()) => {
                     *saved.borrow_mut() = doc::strip_answers(&text);
                     *this_file.borrow_mut() = Some(path);
@@ -621,7 +664,7 @@ impl Editor {
 
     fn write_to(&self, path: &std::path::Path) {
         let text = self.text();
-        match std::fs::write(path, materialized(&text)) {
+        match save_document(path, &text) {
             Ok(()) => *self.saved.borrow_mut() = doc::strip_answers(&text),
             Err(err) => report(&self.window, "The document could not be saved", path, &err),
         }
@@ -634,7 +677,7 @@ fn report(
     window: &gtk::ApplicationWindow,
     message: &str,
     path: &std::path::Path,
-    err: &std::io::Error,
+    err: &impl std::fmt::Display,
 ) {
     gtk::AlertDialog::builder()
         .modal(true)
@@ -642,6 +685,38 @@ fn report(
         .detail(format!("{}: {err}", path.display()))
         .build()
         .show(Some(window));
+}
+
+/// Use GIO's safe replacement path and retain the existing file's metadata.
+fn save_document(path: &std::path::Path, text: &str) -> Result<(), glib::Error> {
+    gio::File::for_path(path)
+        .replace_contents(
+            materialized(text).as_bytes(),
+            None,
+            false,
+            gio::FileCreateFlags::NONE,
+            gio::Cancellable::NONE,
+        )
+        .map(|_| ())
+}
+
+/// Only a deletion ending at a parsed arrow can remove its answer. If a
+/// paste or another edit follows, the snapshot no longer matches.
+fn arrow_deletion(text: &str, from: i32, to: i32) -> Option<(String, i32, i32)> {
+    let lines = line_table(text);
+    for slot in doc::answer_slot_list(text) {
+        let (offset, line) = lines.get(slot.line)?;
+        let at = |byte| offset + line[..byte].chars().count() as i32;
+        if from >= at(slot.arrow) && to == at(slot.start) && slot.end > slot.start {
+            let snapshot = text
+                .chars()
+                .take(from as usize)
+                .chain(text.chars().skip(to as usize))
+                .collect();
+            return Some((snapshot, from, from + at(slot.end) - to));
+        }
+    }
+    None
 }
 
 /// On disk a document carries its answers, and ends with a newline.
@@ -667,10 +742,10 @@ fn line_table(text: &str) -> Vec<(i32, String)> {
 /// The caret across one splice: at or before the edit, unchanged — the
 /// answer lands after it; inside, clamped — backspace reads as a step left;
 /// past it, shifted.
-fn adjust(caret: i32, from: i32, to: i32, new_len: i32) -> i32 {
+fn adjust(caret: i32, from: i32, to: i32, new_len: i32, selected: bool) -> i32 {
     if caret <= from {
         caret
-    } else if caret <= to {
+    } else if caret < to || (!selected && caret == to) {
         from + (caret - from).min(new_len)
     } else {
         caret + new_len - (to - from)
@@ -694,7 +769,10 @@ fn utf16_to_chars(line: &str, target: usize) -> i32 {
 }
 
 fn toggled_comment(line: &str) -> Option<String> {
-    let indent: String = line.chars().take_while(|c| *c == ' ' || *c == '\t').collect();
+    let indent: String = line
+        .chars()
+        .take_while(|c| *c == ' ' || *c == '\t')
+        .collect();
     if indent.is_empty() || indent.chars().count() == line.chars().count() {
         return None;
     }
@@ -767,3 +845,40 @@ _Unknown_ units **cancel**!
     burrito cost = 8 USD / burrito
     1 mile / burrito length * burrito cost in kEUR =>
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selection_fixtures() {
+        for row in include_str!("../../../tests/editor/selection.tsv")
+            .lines()
+            .filter(|l| !l.starts_with('#'))
+        {
+            let n: Vec<i32> = row.split_whitespace().map(|s| s.parse().unwrap()).collect();
+            let moved = |p| adjust(p, n[0], n[1], n[2], n[3] != n[4]);
+            assert_eq!((moved(n[3]), moved(n[4])), (n[5], n[6]));
+        }
+    }
+
+    #[test]
+    fn arrow_removal_is_local_to_the_actual_edit() {
+        assert_eq!(
+            arrow_deletion("🧮\n2+2 => 4; 3+3 ⇒ 6", 7, 8),
+            Some(("🧮\n2+2 = 4; 3+3 ⇒ 6".into(), 7, 9))
+        );
+        assert!(arrow_deletion("2+2 => 4", 0, 8).is_none());
+        assert!(arrow_deletion("Chapter 4", 7, 8).is_none());
+    }
+
+    #[test]
+    fn save_replaces_an_existing_document() {
+        let path =
+            std::env::temp_dir().join(format!("calcium-save-{}.calcium", std::process::id()));
+        std::fs::File::create_new(&path).unwrap();
+        save_document(&path, "2+2 => 999").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "2+2 => 4\n");
+        std::fs::remove_file(path).unwrap();
+    }
+}
