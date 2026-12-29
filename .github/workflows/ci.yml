@@ -26,6 +26,21 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: cargo test --workspace
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: node tests/editor/web.mjs
+      - name: Exercise the web engine
+        run: |
+          rustup target add wasm32-unknown-unknown
+          bash apps/build-web.sh
+          node tests/editor/wasm.mjs
+
+  gtk:
+    name: GTK editor tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev
+      - run: cargo test --locked --manifest-path apps/gtk/Cargo.toml
 
   build:
     name: Build (${{ matrix.name }})
@@ -42,6 +57,14 @@ jobs:
             rust-targets: aarch64-apple-ios-sim x86_64-apple-ios
     steps:
       - uses: actions/checkout@v7
+
+      - name: Test shared editor behavior
+        if: matrix.name == 'macOS'
+        run: |
+          swiftc apps/Calcium/Sources/Editor{Text,Edits}.swift tests/editor/main.swift -o "$RUNNER_TEMP/editor-tests"
+          "$RUNNER_TEMP/editor-tests"
+          swiftc -target arm64-apple-macos27.0 apps/Calcium/Sources/EditorSession.swift tests/editor/session.swift -o "$RUNNER_TEMP/session-tests"
+          "$RUNNER_TEMP/session-tests"
 
       - name: Show Xcode version
         run: xcodebuild -version

@@ -28,24 +28,52 @@ tests/golden.rs         runs the corpus as a regression test
 
 ## Running the tests
 
-The four corpus files contain 379 expected answers.
+The four corpus files contain 393 expected answers.
 
 | Document | Expectations |
 |---|---|
 | `corpus/tour.calcium` | 74 — a readable introduction to the language |
-| `corpus/reference.calcium` | 219 — systematic, one section per feature |
+| `corpus/reference.calcium` | 233 — systematic, one section per feature |
 | `corpus/worked.calcium` | 33 — realistic documents end to end |
 | `corpus/uncertainty.calcium` | 53 — intervals, `±` error propagation, one-sided and two-sided, `@sigfigs` |
 
 ```bash
 cargo install calcium-cli                             # the `calcium` binary
-cargo test                                            # unit tests + the corpus
+cargo test --workspace                                # unit tests + the corpus
 cargo run -p calcium-cli -- check corpus/*.calcium    # per-line report
 cargo run -p calcium-cli -- run corpus/tour.calcium   # rewrite a document
 cargo run -p calcium-cli -- typst doc.calcium         # convert to Typst markup
 ```
 
-Run `check` on any saved document to compare each `=>` with a fresh answer.
+Run `check` to compare each populated answer with a fresh result. Each
+statement on a line has its own slot. An error or missing result in a populated
+slot fails the check. Blank slots are skipped. When adding corpus examples,
+update the independently maintained counts in `tests/golden.rs`.
+
+Swift, GTK and JavaScript use the selection cases in `tests/editor/selection.tsv`.
+Run the relevant checks from the repository root.
+
+```bash
+swiftc apps/Calcium/Sources/Editor{Text,Edits}.swift tests/editor/main.swift -o /tmp/calcium-editor-tests
+/tmp/calcium-editor-tests
+swiftc -target arm64-apple-macos27.0 apps/Calcium/Sources/EditorSession.swift tests/editor/session.swift -o /tmp/calcium-session-tests
+/tmp/calcium-session-tests
+cargo test --manifest-path apps/gtk/Cargo.toml
+node tests/editor/web.mjs
+bash apps/build-web.sh && node tests/editor/wasm.mjs
+```
+
+On Apple Silicon with Xcode 27, run the native regression app in a logged-in
+Mac session and on a booted iOS Simulator. The app hosts the production
+editors with an in-memory binding. It drives the native text views and their
+undo managers, including deferred evaluation and repeated undo and redo.
+
+```bash
+bash tests/editor/native.sh macos
+rustup target add aarch64-apple-ios-sim
+xcrun simctl list devices booted  # Set SIMULATOR_UDID to the selected device’s ID
+bash tests/editor/native.sh ios "$SIMULATOR_UDID"
+```
 
 `typst` turns a document into Typst markup: prose stays prose, and every
 calculation becomes a display equation with its freshly computed answer folded
@@ -115,16 +143,18 @@ When replacing text, `adjust(_:for:)` handles three cases.
 
 ### Editor implementation notes
 
-- **Splices bypass the undo stack**, and the text view keeps its *own* undo
-  manager. Sharing the window's means sharing it with SwiftUI's document
-  binding, which this editor writes to on every keystroke; the two interleave
-  and Cmd-Z silently does nothing.
+- **Answers share the native undo group with the edit that produced them.**
+  The editor records replacements in both directions. Undo removes generated
+  changes before the text view replays its saved offsets. Redo restores them
+  afterwards. A deferred evaluation can fill in the same group after typing.
+  AppKit uses the window’s undo manager. UIKit uses the text view’s manager
+  and `replace(_:withText:)` because changing storage directly clears its history.
 - **Anything reasoning about where an answer sits reads the live text**, never a
   cached range. Cached ranges are one refresh out of date while you type.
-- **The splice ends with `didChangeText()`.** Mutating the text storage directly
+- **The AppKit splice ends with `didChangeText()`.** Mutating the text storage directly
   bypasses the path that normally invalidates layout, so everything below the
   edit stops drawing until a scroll or a caret move brings it back.
-- **Prose is coloured by asking the engine**, through `calcium_line_kinds`,
+- **Prose is coloured by asking the engine**, through `calcium_syntax`,
   rather than by a second heuristic in the editor. The rule is subtler than it
   looks — an unindented `T = 125 degC` is a calculation, an unindented sentence
   ending in a full stop is not — and a private copy of it drifts.
@@ -152,7 +182,7 @@ matches what evaluation actually does. Pinch, or ⌘+/⌘−/⌘0, scales the ty
 The title bar stays hidden until the pointer moves into it.
 
 Code is coloured token by token — numbers, keywords, functions, the defined
-name — through `calcium_tokens`, the engine's own lexer, so the colours can
+name — through `calcium_syntax`, the engine's own lexer, so the colours can
 never disagree with evaluation. Typing a name offers completions with
 *current values* (`calcium_completions`): a panel under the caret on the Mac,
 a strip atop the iOS keypad. Prose gets inline Markdown — `**bold**`,
@@ -219,6 +249,20 @@ converts. Definitions a *document* makes always expand.
 **Complex numbers are the same trick.** `i` is an ordinary symbol plus one
 rewrite, `i^2 -> -1`. That single rule gives `i*i => -1`, `i^43 => -i` and
 `(1 + 2i)*i => i - 2` from the machinery that already collects units.
+
+### Document and expression identity
+
+`doc::ParsedDocument` holds one revision of the source, its blocks, statements
+and answer slots. The editors read line metadata, tokens and answer positions
+from this snapshot. The C interface exposes them together as `calcium_syntax`.
+Evaluation consumes the snapshot. Typst reuses the same statements and slots
+when it lays out equations.
+
+The simplifier collects terms by structural equality. Display precision only
+affects rendering. Indeterminate numeric operations such as `0/0`,
+`0 * Infinity` and `Infinity/Infinity` yield `NaN`. Principal roots of unknown
+symbols stay symbolic. Known unit scales are positive, so the evaluator can
+simplify expressions such as `sqrt(4 m^2)`.
 
 ### Engine modules
 
@@ -377,18 +421,12 @@ required callbacks or shared mutable objects would be harder to maintain.
 
 ## Next steps
 
-- **Incremental evaluation.** `cargo run --release -p calcium-cli --example bench`
-  reports the cost of re-evaluating a document from scratch: ~4 ms for the
-  500-line reference. Fine for ordinary documents, but it scales worse than
-  linearly, and a file several times longer would need either per-block caching
-  or evaluation off the main thread before it kept up with typing.
-
-  Two things are already done. The prelude is parsed once into a shared
-  environment and cloned per evaluation — it is four hundred definitions that
-  never change, and re-parsing them was a sixth of every keystroke. And the app
-  links the *release* engine even in a Debug build, because unoptimised the
-  engine is six times slower and the editor feels it; the Rust is exercised by
-  `cargo test` rather than by stepping through it from Xcode.
+- **Incremental evaluation.** Run `cargo run --release -p calcium-cli --example bench`
+  to measure a full pass over the reference document. The Apple editors defer
+  expensive passes and keep only the latest waiting revision. The web page
+  coalesces requests while its worker is busy. Both still evaluate the full
+  source. A future block cache would need to invalidate dependent definitions
+  when inputs, directives or units change.
 
 ## License
 
