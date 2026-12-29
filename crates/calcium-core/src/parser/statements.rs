@@ -10,19 +10,24 @@ impl Parser {
             if self.at_end() {
                 break;
             }
+            let first = self.pos;
             out.push(self.statement());
             if !matches!(self.peek(), Tok::Semi | Tok::Eof) {
                 // Unconsumed junk: record it and resynchronize at the next `;`.
-                // Explicitly indented code must report an invalid expression
-                // at its arrow. Keep ambiguous prose silent unless a parser
-                // limit interrupted a calculation.
+                // Explicitly indented code reports an invalid expression at
+                // its arrow, but only where that writes over nothing the
+                // author wrote: indented prose mentions `=>` too. Ambiguous
+                // prose stays silent unless a parser limit interrupted a
+                // calculation.
                 let start = self.pos;
                 let mut depth = 0i32;
                 let mut answer = None;
+                let mut arrow = start;
                 loop {
                     match self.peek() {
                         Tok::Eof => break,
                         Tok::Arrow => {
+                            arrow = self.pos;
                             answer = self.take_arrow();
                             break;
                         }
@@ -41,9 +46,11 @@ impl Parser {
                     if truncated {
                         last.stmt = Stmt::Expr(Expr::Error(TOO_DEEP.to_string()));
                     } else if !matches!(last.stmt, Stmt::Expr(Expr::Error(_))) {
-                        last.stmt = Stmt::Expr(Expr::Error("unexpected input".to_string()));
+                        last.stmt = Stmt::Expr(Expr::Error(UNEXPECTED.to_string()));
                     }
-                    if (truncated || explicit_code) && answer.is_some() {
+                    let claimed =
+                        truncated || explicit_code && self.may_report(first, arrow, &last.stmt);
+                    if claimed && answer.is_some() {
                         last.arrow = true;
                         last.answer = answer;
                     }
@@ -51,6 +58,33 @@ impl Parser {
             }
         }
         out
+    }
+
+    /// Whether an invalid statement, from token `first` to here, may have its
+    /// error written after its `arrow`: over nothing, over that same error,
+    /// or in a line without a word in it, which no prose is.
+    fn may_report(&self, first: usize, arrow: usize, stmt: &Stmt) -> bool {
+        let after = &self.tokens[arrow + 1..self.pos];
+        let written = |message: &str| {
+            let words = lex(message);
+            let words = words.iter().filter(|token| token.tok != Tok::Eof);
+            words
+                .map(|token| &token.tok)
+                .eq(after.iter().map(|token| &token.tok))
+        };
+        after.is_empty()
+            || matches!(stmt, Stmt::Expr(Expr::Error(message)) if written(message))
+            || written(UNEXPECTED)
+            || !self.tokens[first..self.pos].iter().any(|token| {
+                matches!(
+                    token.tok,
+                    Tok::Word(_)
+                        | Tok::Str(_)
+                        | Tok::Directive(_)
+                        | Tok::HashQuestion
+                        | Tok::Invalid(_)
+                )
+            })
     }
 
     fn statement(&mut self) -> Statement {

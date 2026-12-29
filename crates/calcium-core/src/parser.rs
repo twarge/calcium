@@ -37,6 +37,7 @@ const MAX_DEPTH: usize = 128;
 const MAX_CHAIN: usize = 100;
 
 const TOO_DEEP: &str = "nested too deeply";
+const UNEXPECTED: &str = "unexpected input";
 
 pub fn is_keyword(word: &str) -> bool {
     KEYWORDS.contains(&word)

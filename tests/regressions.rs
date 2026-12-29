@@ -121,6 +121,41 @@ fn rewrite_preserves_non_answer_text() {
 }
 
 #[test]
+fn an_invalid_line_keeps_what_its_author_wrote() {
+    // Indented prose that mentions the arrow.
+    let prose = "    - Pay attention to the `=>` symbol, everything to its right is replaced
+    1. Open the menu: View => Zoom in
+    Don't click Edit => Preferences yet
+    step 1: open the valve => water, slowly
+    3 apples, 2 pears => lunch for two
+    3 apples, 2 pears => 5 fruits
+    items 1, 2 => 3
+    2, 3 => 🧮
+    - a point that goes on, =>
+      over a second line";
+    assert_eq!(doc::rewrite(prose), prose);
+    assert_eq!(doc::strip_answers(prose), prose);
+
+    // A calculation is still told what is wrong with it, once.
+    for (line, told) in [
+        ("    a + b) =>", "    a + b) => unexpected input"),
+        ("    2 + 3) => 5", "    2 + 3) => unexpected input"),
+        ("    , a =>", "    , a => unexpected Comma"),
+    ] {
+        assert_eq!(doc::rewrite(line), told);
+        assert_eq!(doc::rewrite(told), told);
+        assert_eq!(
+            doc::strip_answers(told),
+            doc::strip_answers(line).trim_end()
+        );
+    }
+    assert_eq!(
+        doc::rewrite("    2 + 3 => unexpected input"),
+        "    2 + 3 => 5"
+    );
+}
+
+#[test]
 fn invalid_saved_calculations_fail_checking() {
     assert_eq!(check_source("    1 < 2 < 3 => 99", false).missing, 1);
     assert_eq!(
