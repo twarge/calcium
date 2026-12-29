@@ -10,18 +10,19 @@
 //! null rather than trapping, because unwinding across the ABI is undefined.
 
 use calcium_core::doc;
-use std::ffi::{c_char, CStr, CString};
+use std::ffi::{CStr, CString, c_char};
 
 /// Reads a C string. Returns `None` for null or invalid UTF-8.
 ///
 /// # Safety
-/// `source` must be null or a valid, NUL-terminated C string.
-unsafe fn borrow(source: *const c_char) -> Option<&'static str> {
+/// The pointer must be null or readable and NUL-terminated throughout the
+/// borrow of the local pointer. No reference can escape the export call.
+unsafe fn borrow(source: &*const c_char) -> Option<&str> {
     if source.is_null() {
         return None;
     }
     // SAFETY: non-null, and the caller promises a NUL-terminated string.
-    unsafe { CStr::from_ptr(source) }.to_str().ok()
+    unsafe { CStr::from_ptr(*source) }.to_str().ok()
 }
 
 /// Hands a `String` to the caller as an owned C string.
@@ -77,7 +78,7 @@ fn answers_json(document: &doc::Document) -> String {
 /// must be freed with [`calcium_string_free`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn calcium_evaluate(source: *const c_char) -> *mut c_char {
-    let Some(source) = (unsafe { borrow(source) }) else {
+    let Some(source) = (unsafe { borrow(&source) }) else {
         return std::ptr::null_mut();
     };
     guarded(move || answers_json(&doc::evaluate(source)))
@@ -92,7 +93,7 @@ pub unsafe extern "C" fn calcium_evaluate(source: *const c_char) -> *mut c_char 
 /// As [`calcium_evaluate`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn calcium_document(source: *const c_char) -> *mut c_char {
-    let Some(source) = (unsafe { borrow(source) }) else {
+    let Some(source) = (unsafe { borrow(&source) }) else {
         return std::ptr::null_mut();
     };
     guarded(move || {
@@ -116,29 +117,33 @@ pub unsafe extern "C" fn calcium_document(source: *const c_char) -> *mut c_char 
 /// As [`calcium_evaluate`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn calcium_answer_slots(source: *const c_char) -> *mut c_char {
-    let Some(source) = (unsafe { borrow(source) }) else {
+    let Some(source) = (unsafe { borrow(&source) }) else {
         return std::ptr::null_mut();
     };
-    guarded(move || {
-        let lines: Vec<&str> = source.lines().collect();
-        let mut json = String::from("[");
-        for (i, slot) in doc::answer_slot_list(source).iter().enumerate() {
-            let Some(line) = lines.get(slot.line) else { continue };
-            let utf16 = |byte: usize| line[..byte].encode_utf16().count();
-            if i > 0 {
-                json.push(',');
-            }
-            json.push_str(&format!(
-                "{{\"line\":{},\"arrow\":{},\"start\":{},\"end\":{}}}",
-                slot.line,
-                utf16(slot.arrow),
-                utf16(slot.start),
-                utf16(slot.end)
-            ));
+    guarded(move || slots_json(source, &doc::ParsedDocument::parse(source)))
+}
+
+fn slots_json(source: &str, parsed: &doc::ParsedDocument<'_>) -> String {
+    let lines: Vec<&str> = source.lines().collect();
+    let mut json = String::from("[");
+    for (i, slot) in parsed.slots().enumerate() {
+        let Some(line) = lines.get(slot.line) else {
+            continue;
+        };
+        let utf16 = |byte: usize| line[..byte].encode_utf16().count();
+        if i > 0 {
+            json.push(',');
         }
-        json.push(']');
-        json
-    })
+        json.push_str(&format!(
+            "{{\"line\":{},\"arrow\":{},\"start\":{},\"end\":{}}}",
+            slot.line,
+            utf16(slot.arrow),
+            utf16(slot.start),
+            utf16(slot.end)
+        ));
+    }
+    json.push(']');
+    json
 }
 
 /// Returns the document with every `=>` followed by its freshly computed
@@ -148,7 +153,7 @@ pub unsafe extern "C" fn calcium_answer_slots(source: *const c_char) -> *mut c_c
 /// As [`calcium_evaluate`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn calcium_rewrite(source: *const c_char) -> *mut c_char {
-    let Some(source) = (unsafe { borrow(source) }) else {
+    let Some(source) = (unsafe { borrow(&source) }) else {
         return std::ptr::null_mut();
     };
     guarded(move || doc::rewrite(source))
@@ -161,7 +166,7 @@ pub unsafe extern "C" fn calcium_rewrite(source: *const c_char) -> *mut c_char {
 /// As [`calcium_evaluate`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn calcium_strip_answers(source: *const c_char) -> *mut c_char {
-    let Some(source) = (unsafe { borrow(source) }) else {
+    let Some(source) = (unsafe { borrow(&source) }) else {
         return std::ptr::null_mut();
     };
     guarded(move || doc::strip_answers(source))
@@ -175,7 +180,7 @@ pub unsafe extern "C" fn calcium_strip_answers(source: *const c_char) -> *mut c_
 /// As [`calcium_evaluate`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn calcium_typst(source: *const c_char) -> *mut c_char {
-    let Some(source) = (unsafe { borrow(source) }) else {
+    let Some(source) = (unsafe { borrow(&source) }) else {
         return std::ptr::null_mut();
     };
     guarded(move || calcium_core::typst::to_typst(source))
@@ -192,7 +197,7 @@ pub unsafe extern "C" fn calcium_typst(source: *const c_char) -> *mut c_char {
 /// As [`calcium_evaluate`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn calcium_plots(source: *const c_char) -> *mut c_char {
-    let Some(source) = (unsafe { borrow(source) }) else {
+    let Some(source) = (unsafe { borrow(&source) }) else {
         return std::ptr::null_mut();
     };
     guarded(move || plots_json(&doc::evaluate(source)))
@@ -258,46 +263,48 @@ fn plots_json(document: &doc::Document) -> String {
 /// As [`calcium_evaluate`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn calcium_line_kinds(source: *const c_char) -> *mut c_char {
-    let Some(source) = (unsafe { borrow(source) }) else {
+    let Some(source) = (unsafe { borrow(&source) }) else {
         return std::ptr::null_mut();
     };
-    guarded(move || {
-        let mut json = String::from("[");
-        for (i, line) in doc::line_info(source).iter().enumerate() {
-            if i > 0 {
-                json.push(',');
-            }
-            json.push_str("{\"kind\":");
-            json.push_str(match line.kind {
-                doc::BlockKind::Heading => "\"heading\"",
-                doc::BlockKind::Code => "\"code\"",
-                doc::BlockKind::Prose => "\"prose\"",
-                doc::BlockKind::Raw => "\"raw\"",
-            });
-            if let Some(level) = line.heading_level {
-                json.push_str(",\"level\":");
-                json.push_str(&level.to_string());
-            }
-            if let Some(comment) = line.comment {
-                json.push_str(",\"comment\":");
-                json.push_str(&comment.to_string());
-            }
-            if let Some(query) = line.query {
-                json.push_str(",\"query\":");
-                json.push_str(&query.to_string());
-            }
-            if let Some((offset, length)) = line.redefines {
-                json.push_str(&format!(",\"redefines\":[{offset},{length}]"));
-            }
-            if let Some(start) = line.block_start {
-                json.push_str(",\"block\":");
-                json.push_str(&start.to_string());
-            }
-            json.push('}');
+    guarded(move || lines_json(&doc::ParsedDocument::parse(source)))
+}
+
+fn lines_json(parsed: &doc::ParsedDocument<'_>) -> String {
+    let mut json = String::from("[");
+    for (i, line) in parsed.line_info().iter().enumerate() {
+        if i > 0 {
+            json.push(',');
         }
-        json.push(']');
-        json
-    })
+        json.push_str("{\"kind\":");
+        json.push_str(match line.kind {
+            doc::BlockKind::Heading => "\"heading\"",
+            doc::BlockKind::Code => "\"code\"",
+            doc::BlockKind::Prose => "\"prose\"",
+            doc::BlockKind::Raw => "\"raw\"",
+        });
+        if let Some(level) = line.heading_level {
+            json.push_str(",\"level\":");
+            json.push_str(&level.to_string());
+        }
+        if let Some(comment) = line.comment {
+            json.push_str(",\"comment\":");
+            json.push_str(&comment.to_string());
+        }
+        if let Some(query) = line.query {
+            json.push_str(",\"query\":");
+            json.push_str(&query.to_string());
+        }
+        if let Some((offset, length)) = line.redefines {
+            json.push_str(&format!(",\"redefines\":[{offset},{length}]"));
+        }
+        if let Some(start) = line.block_start {
+            json.push_str(",\"block\":");
+            json.push_str(&start.to_string());
+        }
+        json.push('}');
+    }
+    json.push(']');
+    json
 }
 
 /// Lexical token spans per line, as JSON with compact keys — this is called
@@ -308,40 +315,62 @@ pub unsafe extern "C" fn calcium_line_kinds(source: *const c_char) -> *mut c_cha
 /// As [`calcium_evaluate`].
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn calcium_tokens(source: *const c_char) -> *mut c_char {
-    let Some(source) = (unsafe { borrow(source) }) else {
+    let Some(source) = (unsafe { borrow(&source) }) else {
+        return std::ptr::null_mut();
+    };
+    guarded(move || tokens_json(&doc::ParsedDocument::parse(source)))
+}
+
+fn tokens_json(parsed: &doc::ParsedDocument<'_>) -> String {
+    let mut json = String::from("[");
+    for (i, line) in parsed.tokens().iter().enumerate() {
+        if i > 0 {
+            json.push(',');
+        }
+        json.push('[');
+        for (j, span) in line.iter().enumerate() {
+            if j > 0 {
+                json.push(',');
+            }
+            json.push_str(&format!(
+                "{{\"o\":{},\"l\":{},\"c\":\"{}\"}}",
+                span.offset,
+                span.length,
+                match span.class {
+                    doc::TokenClass::Number => "num",
+                    doc::TokenClass::Str => "str",
+                    doc::TokenClass::Operator => "op",
+                    doc::TokenClass::Keyword => "kw",
+                    doc::TokenClass::Function => "fn",
+                    doc::TokenClass::Definition => "def",
+                    doc::TokenClass::Name => "name",
+                    doc::TokenClass::Directive => "dir",
+                }
+            ));
+        }
+        json.push(']');
+    }
+    json.push(']');
+    json
+}
+
+/// All paint metadata for the same source revision, without evaluating.
+///
+/// # Safety
+/// As [`calcium_evaluate`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn calcium_syntax(source: *const c_char) -> *mut c_char {
+    let Some(source) = (unsafe { borrow(&source) }) else {
         return std::ptr::null_mut();
     };
     guarded(move || {
-        let mut json = String::from("[");
-        for (i, line) in doc::tokens(source).iter().enumerate() {
-            if i > 0 {
-                json.push(',');
-            }
-            json.push('[');
-            for (j, span) in line.iter().enumerate() {
-                if j > 0 {
-                    json.push(',');
-                }
-                json.push_str(&format!(
-                    "{{\"o\":{},\"l\":{},\"c\":\"{}\"}}",
-                    span.offset,
-                    span.length,
-                    match span.class {
-                        doc::TokenClass::Number => "num",
-                        doc::TokenClass::Str => "str",
-                        doc::TokenClass::Operator => "op",
-                        doc::TokenClass::Keyword => "kw",
-                        doc::TokenClass::Function => "fn",
-                        doc::TokenClass::Definition => "def",
-                        doc::TokenClass::Name => "name",
-                        doc::TokenClass::Directive => "dir",
-                    }
-                ));
-            }
-            json.push(']');
-        }
-        json.push(']');
-        json
+        let parsed = doc::ParsedDocument::parse(source);
+        format!(
+            r#"{{"lines":{},"tokens":{},"slots":{}}}"#,
+            lines_json(&parsed),
+            tokens_json(&parsed),
+            slots_json(source, &parsed)
+        )
     })
 }
 
@@ -358,10 +387,10 @@ pub unsafe extern "C" fn calcium_completions(
     line: u32,
     prefix: *const c_char,
 ) -> *mut c_char {
-    let Some(source) = (unsafe { borrow(source) }) else {
+    let Some(source) = (unsafe { borrow(&source) }) else {
         return std::ptr::null_mut();
     };
-    let Some(prefix) = (unsafe { borrow(prefix) }) else {
+    let Some(prefix) = (unsafe { borrow(&prefix) }) else {
         return std::ptr::null_mut();
     };
     guarded(move || {
@@ -379,7 +408,11 @@ pub unsafe extern "C" fn calcium_completions(
             json.push_str(",\"value\":");
             write_json_string(&mut json, &completion.value);
             json.push_str(",\"doc\":");
-            json.push_str(if completion.from_document { "true" } else { "false" });
+            json.push_str(if completion.from_document {
+                "true"
+            } else {
+                "false"
+            });
             json.push('}');
         }
         json.push(']');
@@ -459,6 +492,20 @@ mod tests {
     }
 
     #[test]
+    fn shared_syntax_matches_individual_queries() {
+        let source = "# 🧮\n    a = 2 => 3; a + 2 ⇒ 4 # note\n    a = 5";
+        assert_eq!(
+            through(calcium_syntax, source),
+            format!(
+                r#"{{"lines":{},"tokens":{},"slots":{}}}"#,
+                through(calcium_line_kinds, source),
+                through(calcium_tokens, source),
+                through(calcium_answer_slots, source)
+            )
+        );
+    }
+
+    #[test]
     fn evaluates_to_json() {
         let json = through(calcium_evaluate, "    2 + 2 =>\n    sqrt(9) =>");
         assert_eq!(
@@ -503,7 +550,10 @@ mod tests {
         let combined = through(calcium_document, source);
         let answers = through(calcium_evaluate, source);
         let plots = through(calcium_plots, source);
-        assert_eq!(combined, format!("{{\"answers\":{answers},\"plots\":{plots}}}"));
+        assert_eq!(
+            combined,
+            format!("{{\"answers\":{answers},\"plots\":{plots}}}")
+        );
     }
 
     #[test]
@@ -527,7 +577,10 @@ mod tests {
     #[test]
     fn reports_line_kinds() {
         // `T = 125 degC` also *redefines* the tesla, and the report says so.
-        let json = through(calcium_line_kinds, "# Head\nT = 125 degC # note\nA sentence.");
+        let json = through(
+            calcium_line_kinds,
+            "# Head\nT = 125 degC # note\nA sentence.",
+        );
         assert_eq!(
             json,
             "[{\"kind\":\"heading\",\"level\":1},\
@@ -598,5 +651,4 @@ mod tests {
               {\"line\":0,\"arrow\":24,\"start\":25,\"end\":27}]"
         );
     }
-
 }

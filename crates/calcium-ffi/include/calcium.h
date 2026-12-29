@@ -22,6 +22,9 @@ char *calcium_evaluate(const char *source);
 /// within the line of the arrow and of the answer's range.
 char *calcium_answer_slots(const char *source);
 
+/// Editor metadata from one parse, as {"lines":[...],"tokens":[...],"slots":[...]}.
+char *calcium_syntax(const char *source);
+
 /// Answers and sampled plots from one evaluation:
 /// {"answers":[...],"plots":[...]}, each half exactly as calcium_evaluate
 /// and calcium_plots return it.

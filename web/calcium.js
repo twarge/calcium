@@ -10,56 +10,10 @@
 // answers, never a frozen editor. See EditorView.swift for the reference
 // implementation and the reasoning.
 
-import { load } from "./engine.js";
+import { load, splice } from "./engine.js";
 
 const { call } = await load();
-const lineInfo = (text) => JSON.parse(call("calcium_line_kinds", text) ?? "[]");
-const tokenInfo = (text) => JSON.parse(call("calcium_tokens", text) ?? "[]");
-// Where each answer sits in the live text — parsed, not evaluated, so it is
-// cheap enough for every paint. The engine's parser decides what an arrow
-// is: not one inside a string literal, and one per `;`-separated statement.
-const answerSlots = (text) => JSON.parse(call("calcium_answer_slots", text) ?? "[]");
-
 const worker = new Worker(new URL("worker.js", import.meta.url), { type: "module" });
-
-// ---------------------------------------------------------------------------
-// Splicing — the three-case caret adjustment from the apps. JavaScript string
-// indices are UTF-16 code units, which is exactly what the engine reports.
-// ---------------------------------------------------------------------------
-
-function adjust(caret, editStart, editEnd, newLength) {
-  if (caret <= editStart) return caret;
-  if (caret <= editEnd) return editStart + Math.min(caret - editStart, newLength);
-  return caret + newLength - (editEnd - editStart);
-}
-
-/** Writes each fresh answer into the range the engine gave for it — the
- *  text must be the text that was evaluated; returns [text, caret]. */
-function splice(text, answers, caret) {
-  const lines = text.split("\n");
-  const starts = [];
-  let at = 0;
-  for (const line of lines) {
-    starts.push(at);
-    at += line.length + 1;
-  }
-  const edits = [];
-  for (const answer of answers) {
-    const line = lines[answer.line];
-    if (line === undefined) continue;
-    if (answer.start > answer.end || answer.end > line.length) continue;
-    const from = starts[answer.line] + answer.start;
-    const to = starts[answer.line] + answer.end;
-    const replacement = answer.text ? " " + answer.text : "";
-    if (text.slice(from, to) !== replacement) edits.push([from, to, replacement]);
-  }
-  edits.sort((a, b) => b[0] - a[0]);
-  for (const [from, to, replacement] of edits) {
-    text = text.slice(0, from) + replacement + text.slice(to);
-    caret = adjust(caret, from, to, replacement.length);
-  }
-  return [text, caret];
-}
 
 // ---------------------------------------------------------------------------
 // Rendering the backdrop
@@ -95,11 +49,16 @@ function renderBackdrop(text, answers, info, toks, slots) {
   // for the same line and position on it: the value may be a beat stale,
   // the range never is.
   const slotsByLine = new Map();
+  const byLine = new Map();
+  for (const answer of answers) {
+    if (!byLine.has(answer.line)) byLine.set(answer.line, []);
+    byLine.get(answer.line).push(answer);
+  }
   const seen = new Map();
   for (const slot of slots) {
     const nth = seen.get(slot.line) ?? 0;
     seen.set(slot.line, nth + 1);
-    const answer = answers.filter((a) => a.line === slot.line)[nth];
+    const answer = byLine.get(slot.line)?.[nth];
     if (!answer) continue;
     if (!slotsByLine.has(slot.line)) slotsByLine.set(slot.line, []);
     slotsByLine.get(slot.line).push([slot.start, slot.end, answer.error ? "error" : "answer"]);
@@ -165,9 +124,9 @@ let lastAnswers = [];
 /// *values* may be a beat stale here; their positions are recomputed against
 /// the live text.
 function paint() {
+  const syntax = JSON.parse(call("calcium_syntax", editor.value) ?? "{}");
   backdrop.innerHTML = renderBackdrop(
-    editor.value, lastAnswers, lineInfo(editor.value), tokenInfo(editor.value),
-    answerSlots(editor.value));
+    editor.value, lastAnswers, syntax.lines ?? [], syntax.tokens ?? [], syntax.slots ?? []);
   // A trailing newline in a <textarea> renders one line shorter than the same
   // text in a <div>; pad so the columns stay aligned.
   if (editor.value.endsWith("\n")) backdrop.innerHTML += "\n";
@@ -179,26 +138,43 @@ function paint() {
 /// input handler has already scheduled the refresh that will supersede this.
 let evalSeq = 0;
 let evalText = "";
+let busy = false;
+let queued = null;
+
+function dispatch(request) {
+  busy = true;
+  worker.postMessage(request);
+}
 
 worker.onmessage = ({ data }) => {
-  if (data.seq !== evalSeq) return;
+  busy = false;
+  if (queued) {
+    dispatch(queued);
+    queued = null;
+    return;
+  }
+  if (data.seq !== evalSeq || editor.value !== evalText) return;
   lastAnswers = data.answers;
-  if (editor.value === evalText) {
-    const [text, caret] = splice(editor.value, lastAnswers, editor.selectionStart);
-    if (text !== editor.value) {
-      editor.value = text;
-      editor.setSelectionRange(caret, caret);
-    }
+  const direction = editor.selectionDirection;
+  const [text, start, end] = splice(
+    editor.value, lastAnswers, editor.selectionStart, editor.selectionEnd);
+  if (text !== editor.value) {
+    editor.value = text;
+    editor.setSelectionRange(start, end, direction);
   }
   paint();
 };
 
 function refresh() {
   evalText = editor.value;
-  worker.postMessage({ seq: ++evalSeq, text: evalText });
+  const request = { seq: ++evalSeq, text: evalText };
+  if (busy) queued = request;
+  else dispatch(request);
 }
 
 editor.addEventListener("input", () => {
+  queued = null;
+  ++evalSeq;
   paint();
   clearTimeout(pending);
   pending = setTimeout(refresh, 150);
